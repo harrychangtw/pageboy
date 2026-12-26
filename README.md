@@ -85,8 +85,9 @@ driven. **Cancel** on that bar also takes the tab back.
 | `tabs` | Lists the shared tabs, and switches to or closes one |
 | `js` | Runs JavaScript in the page, as the user, and returns its value as text |
 | `download` | Saves a file the page fetches with its login, in `~/Downloads/Carte/` |
+| `search` | Asks Google's AI mode, and returns the answer with up to ten sources |
 
-The nine descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
+The ten descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
 
 ### Working in several tabs
 
@@ -98,7 +99,7 @@ agent → tabs
         1740189 "Order 42" https://shop.example/orders/42
 ```
 
-- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js` and `download` take a `tab` id, as text or a number. The call works in
+- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js`, `download` and `search` take a `tab` id, as text or a number. The call works in
   that tab, which is then the current one: a call that leaves `tab` out uses the current tab, so one call with `tab` is
   enough to move over, as `switch_to` is.
 - A tab that isn't shared is refused, and the answer lists the ids that are. With several tabs shared, none current and
@@ -108,6 +109,32 @@ agent → tabs
 - `open` loads into the tab that `tab` names. With no `tab`, it opens a new tab whenever a tab is already shared, so
   it never writes over a page you had open; `new_tab: true` opens a new tab even when `tab` names one, and
   `new_tab: false` loads into the current tab when `tab` is left out. With no tab shared, it uses the one it opens.
+
+### Searching without a web search of your own
+
+A model on your own server often has no way to search the web. `search` asks Google's AI mode for it, in a tab chosen as
+`open` chooses one: the tab that `tab` names, else a new tab whenever a tab is already shared.
+
+```
+agent → search  {"query": "Rust async tokio tutorial"}
+      ← Tokio is the standard asynchronous runtime for Rust, providing the executor, I/O drivers, and task scheduler
+        needed to run async/await code efficiently.
+        1. Project Setup
+        Create a new Cargo project and add Tokio to your Cargo.toml.
+        ...
+
+        Sources:
+        Tutorial | Tokio - An asynchronous Rust runtime: https://www.google.com/goto?url=CAESWw...
+```
+
+- The query may be up to 500 characters. The answer is returned once it has stopped growing, after 15 seconds at most.
+  Over 12,000 characters it is cut at a sentence's end and says so.
+- A source is given as Google's own link to it, which opens the page. Google's page holds no other address for a source.
+- When Google shows a robot check or asks for cookies first, or gives no answer, `search` says which it was and
+  opens nothing and clicks nothing on that page. Ask the user to deal with it in the tab.
+- Further questions to the same AI mode conversation are not sent: each `search` starts a new one.
+- Google's page changes often. The reply is read by its shape, not by class names, and `search` is tried on the real
+  page when it is changed.
 
 ### Checking motion without eyes
 
@@ -225,7 +252,11 @@ CARTE_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real on
 
 The second needs Chrome for Testing or Chromium, since ordinary Chrome no longer loads extensions from the command line.
 `npx @puppeteer/browsers install chrome@stable` gets one. The models in those tests are stand-ins that follow fixed
-rules. On Linux without a screen, add `xvfb-run`. As root, set `CARTE_TEST_CHROME_ARGS=--no-sandbox`.
+rules, and `search` in them asks a page of Carte's own, never Google.
+
+The browser runs with no window, so the tests can run while someone is using the computer. Set
+`CARTE_TEST_CHROME_ARGS=--headed` to watch them in a window. Other flags are passed on to the browser, as
+`--no-sandbox` when running as root; `xvfb-run` is for Linux without a screen.
 
 | File | Holds |
 | --- | --- |
@@ -236,6 +267,7 @@ rules. On Linux without a screen, add `xvfb-run`. As root, set `CARTE_TEST_CHROM
 | `src/menu.rs`, `src/model.rs` | The reader, its prompts, the check on its answers, and the rules |
 | `src/act.rs` | Mouse and keyboard |
 | `src/locator.rs` | Finding a thing by role, name or text on the page as it is now |
+| `src/search.rs`, `src/js/search.js` | Asking Google's AI mode and reading its reply |
 | `src/pointer.rs` | Picking one node out of a page that is JSON |
 | `src/motion.rs`, `src/js/watch.js` | Measuring motion and putting it into words |
 | `src/tools.rs`, `src/mcp.rs` | What the agent sees |
