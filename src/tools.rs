@@ -36,8 +36,10 @@ type Output = Result<Vec<Content>>;
 pub struct Open {
     url: String,
     goal: String,
-    #[serde(default)]
-    new_tab: bool,
+    /// Left out: a new tab if any is shared, else the current one. `false` keeps the tab that would be used.
+    new_tab: Option<bool>,
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +47,8 @@ pub struct Open {
 pub struct MenuArgs {
     goal: Option<String>,
     look_for: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -80,6 +84,8 @@ enum Action {
 pub struct Act {
     steps: Vec<Step>,
     goal: Option<String>,
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +94,8 @@ pub struct Read {
     question: Option<String>,
     #[serde(default)]
     from: usize,
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +108,8 @@ pub struct Look {
     full_page: bool,
     #[serde(default)]
     locator: Option<Locator>,
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +120,8 @@ pub struct Motion {
     question: Option<String>,
     #[serde(default)]
     frames: bool,
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +131,9 @@ pub struct Tabs {
     switch_to: Option<u32>,
     #[serde(default, deserialize_with = "number")]
     close: Option<u32>,
+    /// The same as `switch_to`.
+    #[serde(default, deserialize_with = "number")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -202,23 +217,30 @@ impl Tools {
             "forward" => Some(1),
             _ => None,
         };
+        if args.url == "reload" {
+            let tab = self.tab_with(args.tab).await?;
+            self.browser.navigate(tab.tab, &tab.url).await?;
+            return self.fresh_menu(tab.tab, Some(args.goal), None).await;
+        }
         if let Some(step) = travel {
-            let tab = self.tab().await?;
+            let tab = self.tab_with(args.tab).await?.tab;
             self.browser.travel(tab, step).await?;
             return self.fresh_menu(tab, Some(args.goal), None).await;
         }
-        let url = if args.url == "reload" {
-            self.tab_info().await?.url
-        } else if args.url.contains("://") || args.url == "about:blank" {
+        let url = if args.url.contains("://") || args.url == "about:blank" {
             args.url
         } else {
             let local = ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| args.url.starts_with(h));
             format!("{}://{}", if local { "http" } else { "https" }, args.url)
         };
         self.config.sites.check(&url)?;
-        let tab = match self.current_if_open().await? {
-            Some(tab) if !args.new_tab => tab,
-            _ => self.browser.open_tab().await?.tab,
+        // A tab that is shared is never written over by default.
+        let shared = self.shared_tabs().await?;
+        let named = args.tab.map(i64::from).map(|tab| pick(tab, &shared)).transpose()?;
+        let kept = named.or_else(|| self.current_if_open(&shared));
+        let tab = match reused(args.new_tab, kept) {
+            Some(tab) => tab,
+            None => self.browser.open_tab().await?.tab,
         };
         self.current = Some(tab);
         self.browser.navigate(tab, &url).await?;
@@ -226,7 +248,7 @@ impl Tools {
     }
 
     async fn menu(&mut self, args: MenuArgs) -> Output {
-        let tab = self.usable_tab().await?;
+        let tab = self.usable_tab(args.tab).await?;
         self.fresh_menu(tab, args.goal, args.look_for).await
     }
 
@@ -234,7 +256,7 @@ impl Tools {
         if args.steps.is_empty() {
             bail!("steps is empty. Give at least one, such as {{\"pick\": 3}}.");
         }
-        let mut tab = self.usable_tab().await?;
+        let mut tab = self.usable_tab(args.tab).await?;
         let before = self.capture(tab).await?;
         let mut done = vec![];
         let mut stopped = None;
@@ -311,7 +333,7 @@ impl Tools {
 
     async fn read(&mut self, args: Read) -> Output {
         const PIECE: usize = 12_000;
-        let tab = self.usable_tab().await?;
+        let tab = self.usable_tab(args.tab).await?;
         let page = self.page(tab).await?;
         if let (Some(question), Some(reader)) = (&args.question, &self.reader) {
             return match menu::answer(reader, &self.config.menu, &page, question).await {
@@ -337,7 +359,7 @@ impl Tools {
     }
 
     async fn look(&mut self, args: Look) -> Output {
-        let tab = self.usable_tab().await?;
+        let tab = self.usable_tab(args.tab).await?;
         self.browser.show(tab).await?;
         let mut params = json!({ "format": "jpeg", "quality": 85 });
         let close_up = match (args.pick, args.locator) {
@@ -391,7 +413,7 @@ impl Tools {
     }
 
     async fn motion(&mut self, args: Motion) -> Output {
-        let tab = self.usable_tab().await?;
+        let tab = self.usable_tab(args.tab).await?;
         let ms = args.ms.unwrap_or(1200).clamp(100, 10_000);
         // Hidden tabs draw no frames, so there would be nothing to measure.
         self.browser.show(tab).await?;
@@ -555,7 +577,7 @@ impl Tools {
     /// Runs what the agent asked for in the page, and returns its value as text.
     async fn js(&mut self, args: Js) -> Output {
         const MOST: usize = 20_000;
-        let tab = self.usable_tab().await?;
+        let tab = self.usable_tab(None).await?;
         let most = args.max_chars.map_or(4_000, |n| (n as usize).min(MOST));
         let script = include_str!("js/evaluate.js")
             .replace("CARTE_MAX", &most.to_string())
@@ -573,7 +595,7 @@ impl Tools {
     /// behind.
     async fn download(&mut self, args: Download) -> Output {
         const PART: usize = 1 << 20;
-        let page = self.tab_info().await?;
+        let page = self.tab_with(None).await?;
         self.config.sites.check(&page.url)?;
         // A relative address is one of the page's own, where its session
         // cookies are sent without being asked.
@@ -639,11 +661,12 @@ impl Tools {
             self.current = self.current.filter(|c| *c != tab);
         }
         let tabs = self.browser.tabs().await?;
-        if let Some(tab) = args.switch_to.map(i64::from) {
-            if !tabs.iter().any(|t| t.tab == tab) {
-                bail!("Tab {tab} isn't shared with you. Call tabs to see those that are.");
-            }
-            self.browser.show(tab).await?;
+        if args.switch_to.is_some() && args.tab.is_some() {
+            bail!("give switch_to or tab, not both.");
+        }
+        if let Some(tab) = args.switch_to.or(args.tab).map(i64::from) {
+            let shared: Vec<i64> = tabs.iter().map(|t| t.tab).collect();
+            self.browser.show(pick(tab, &shared)?).await?;
             self.current = Some(tab);
         }
         if tabs.is_empty() {
@@ -960,36 +983,28 @@ impl Tools {
 
     // ---- which tab ----
 
-    async fn current_if_open(&mut self) -> Result<Option<i64>> {
-        let tabs = self.browser.tabs().await?;
-        self.current = self.current.filter(|c| tabs.iter().any(|t| t.tab == *c));
-        Ok(self.current)
+    async fn shared_tabs(&self) -> Result<Vec<i64>> {
+        Ok(self.browser.tabs().await?.into_iter().map(|t| t.tab).collect())
     }
 
-    async fn tab(&mut self) -> Result<i64> {
-        if let Some(tab) = self.current_if_open().await? {
-            return Ok(tab);
-        }
-        let tabs = self.browser.tabs().await?;
-        match &tabs[..] {
-            [only] => {
-                self.current = Some(only.tab);
-                Ok(only.tab)
-            }
-            [] => bail!("There is no tab to work in. Use open first."),
-            _ => bail!("Several tabs are shared and none is chosen. Call tabs, then tabs with switch_to."),
-        }
+    fn current_if_open(&mut self, shared: &[i64]) -> Option<i64> {
+        self.current = self.current.filter(|c| shared.contains(c));
+        self.current
     }
 
-    async fn tab_info(&mut self) -> Result<Tab> {
-        let tab = self.tab().await?;
+    /// The tab a call works in: the one it names, else the one it left off
+    /// in. It is then the current one, so a bare call that follows stays there.
+    async fn tab_with(&mut self, given: Option<u32>) -> Result<Tab> {
         let tabs = self.browser.tabs().await?;
+        let shared: Vec<i64> = tabs.iter().map(|t| t.tab).collect();
+        let tab = chosen(given.map(i64::from), self.current, &shared)?;
+        self.current = Some(tab);
         tabs.into_iter().find(|t| t.tab == tab).context("the tab was closed")
     }
 
-    /// The current tab, once its address has passed the block list.
-    async fn usable_tab(&mut self) -> Result<i64> {
-        let tab = self.tab_info().await?;
+    /// The tab a call names or the current one, once its address has passed the block list.
+    async fn usable_tab(&mut self, given: Option<u32>) -> Result<i64> {
+        let tab = self.tab_with(given).await?;
         self.config.sites.check(&tab.url)?;
         Ok(tab.tab)
     }
@@ -1016,6 +1031,43 @@ impl Tools {
 struct Before {
     page: Page,
     goal: String,
+}
+
+/// The tab a call works in. One it names must be shared; else it is the one
+/// the last call left off in, if it is still shared, or the only shared tab.
+fn chosen(given: Option<i64>, current: Option<i64>, shared: &[i64]) -> Result<i64> {
+    if let Some(tab) = given {
+        return pick(tab, shared);
+    }
+    let listed = listed(shared);
+    match current.filter(|c| shared.contains(c)).or(match shared {
+        [only] => Some(*only),
+        _ => None,
+    }) {
+        Some(tab) => Ok(tab),
+        None if shared.is_empty() => bail!("There is no tab to work in. Use open first."),
+        None => bail!("Several tabs are shared ({listed}) and none is chosen. Call tabs, or give tab."),
+    }
+}
+
+/// The ids of the shared tabs, as one line.
+fn listed(shared: &[i64]) -> String {
+    shared.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// A tab that was named, which must be one shared with the agent.
+fn pick(tab: i64, shared: &[i64]) -> Result<i64> {
+    if shared.contains(&tab) {
+        return Ok(tab);
+    }
+    let listed = if shared.is_empty() { "none".to_owned() } else { listed(shared) };
+    bail!("Tab {tab} isn't shared with you. Shared tabs: {listed}.")
+}
+
+/// The tab `open` loads into, if one that is already shared. Left out, it is
+/// a new tab whenever any is shared, so no page of the user's is written over.
+fn reused(new_tab: Option<bool>, kept: Option<i64>) -> Option<i64> {
+    (new_tab == Some(false)).then_some(kept).flatten()
 }
 
 /// A `Runtime.evaluate` that waits for what the script returns.
@@ -1300,7 +1352,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "url": { "type": "string" },
                     "goal": { "type": "string", "description": goal },
-                    "new_tab": { "type": "boolean" },
+                    "new_tab": { "type": "boolean", "description": "Default: a new tab unless no tab is shared. false: the current one instead." },
                 },
                 "required": ["url", "goal"],
             },
@@ -1313,6 +1365,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "goal": { "type": "string", "description": changed },
                     "look_for": { "type": "string" },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1325,6 +1378,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "steps": { "type": "array", "items": step },
                     "goal": { "type": "string", "description": changed },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
                 "required": ["steps"],
             },
@@ -1337,6 +1391,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "question": { "type": "string" },
                     "from": { "type": "integer", "description": "Without a question: the character to start at." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1351,6 +1406,7 @@ fn descriptions() -> Value {
                     "pick": { "type": "integer", "description": "Only this menu entry, close up." },
                     "locator": { "type": "object", "description": "Instead of pick: a locator, as in act." },
                     "full_page": { "type": "boolean" },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1365,6 +1421,7 @@ fn descriptions() -> Value {
                     "ms": { "type": "integer", "description": "Watch time in ms. Default 1200." },
                     "frames": { "type": "boolean", "description": "Also return a strip of frames as a picture." },
                     "question": { "type": "string", "description": "To ask about the frames." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
             },
         },
@@ -1373,7 +1430,11 @@ fn descriptions() -> Value {
             "description": "List the tabs shared with you, and switch to or close one.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "switch_to": { "type": "integer" }, "close": { "type": "integer" } },
+                "properties": {
+                    "switch_to": { "type": "integer" },
+                    "close": { "type": "integer" },
+                    "tab": { "type": "integer", "description": "Same as switch_to." },
+                },
             },
         },
         {
@@ -1405,10 +1466,54 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fetched, Reply, rules_reason, sent_on, shortened};
+    use super::{Fetched, Reply, chosen, reused, rules_reason, sent_on, shortened};
     use reqwest::Url;
     use serde_json::Value;
     use serde_json::json;
+
+    #[test]
+    fn the_tab_a_call_works_in_is_chosen_from_what_is_shared() {
+        // A tab that is named must be shared.
+        let (nothing, one, both): (&[i64], &[i64], &[i64]) = (&[], &[7], &[7, 9]);
+        assert_eq!(chosen(Some(9), Some(7), both).unwrap(), 9);
+        assert_eq!(chosen(Some(9), None, both).unwrap(), 9);
+        for (shared, listed) in [(nothing, "none"), (one, "7"), (&[8, 9][..], "8, 9")] {
+            let why = chosen(Some(5), Some(7), shared).unwrap_err().to_string();
+            assert_eq!(why, format!("Tab 5 isn't shared with you. Shared tabs: {listed}."));
+        }
+        // Else it is the current tab, while that is still shared.
+        assert_eq!(chosen(None, Some(9), both).unwrap(), 9);
+        assert_eq!(chosen(None, Some(7), one).unwrap(), 7);
+        // Or the only tab that is shared.
+        assert_eq!(chosen(None, None, one).unwrap(), 7);
+        assert_eq!(chosen(None, Some(5), one).unwrap(), 7);
+        // With several and nothing to go on, or none at all, the agent is told.
+        assert_eq!(
+            chosen(None, None, both).unwrap_err().to_string(),
+            "Several tabs are shared (7, 9) and none is chosen. Call tabs, or give tab."
+        );
+        assert_eq!(
+            chosen(None, Some(5), both).unwrap_err().to_string(),
+            "Several tabs are shared (7, 9) and none is chosen. Call tabs, or give tab."
+        );
+        assert_eq!(chosen(None, None, nothing).unwrap_err().to_string(), "There is no tab to work in. Use open first.");
+        assert_eq!(
+            chosen(None, Some(7), nothing).unwrap_err().to_string(),
+            "There is no tab to work in. Use open first."
+        );
+    }
+
+    #[test]
+    fn open_keeps_a_tab_only_when_asked_to() {
+        // A new tab unless new_tab is false and there is one to keep.
+        for new_tab in [None, Some(true)] {
+            assert_eq!(reused(new_tab, Some(7)), None);
+            assert_eq!(reused(new_tab, None), None);
+        }
+        assert_eq!(reused(Some(false), Some(7)), Some(7));
+        // Nothing shared, so nothing to keep: a new tab either way.
+        assert_eq!(reused(Some(false), None), None);
+    }
 
     #[test]
     fn a_js_value_is_returned_whole_or_said_to_be_cut() {

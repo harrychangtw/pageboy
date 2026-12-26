@@ -441,6 +441,76 @@ fn tabs_and_addresses() {
     assert_has!(agent.call("menu", json!({})), "Mug Shop");
 }
 
+/// The id of the tab a menu's first line ends with.
+fn tab_of(answer: &str) -> u32 {
+    answer.lines().next().unwrap().rsplit(' ').next().unwrap().parse().unwrap()
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn explicit_tabs() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let shop = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order" }));
+    let a = tab_of(&shop);
+    // With a tab shared, an open with no new_tab leaves that tab alone.
+    let form = agent.call("open", json!({ "url": world.url("form.html"), "goal": "order" }));
+    let b = tab_of(&form);
+    assert_ne!(a, b);
+    let list = agent.call("tabs", json!({}));
+    assert_eq!(list.lines().count(), 2, "{list}");
+    assert_has!(list, &format!("{a} \"Mug Shop\""), &format!("{b} (current)"));
+    assert_has!(agent.call("read", json!({})), "Delivery");
+    // A call with tab works in that page, and stays there for the calls after it.
+    let in_shop = agent.call("read", json!({ "tab": a }));
+    assert_has!(in_shop, &format!("Mug Shop ({})", world.url("shop.html")));
+    assert_has!(agent.call("read", json!({})), "Mug Shop");
+    assert_has!(agent.call("menu", json!({})), "Mug Shop");
+    let wrong = agent.fails("read", json!({ "tab": a + 1000 }));
+    let listed = [a, b].iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    assert_has!(wrong, &format!("Tab {} isn't shared with you. Shared tabs: {listed}.", a + 1000));
+    for tool in ["menu", "act", "read", "look", "motion"] {
+        assert_has!(agent.fails(tool, json!({ "tab": a + 1000 })), "isn't shared with you");
+    }
+
+    // A second agent has no tab chosen among several, until it names one.
+    let mut other = world.agent();
+    assert_has!(other.fails("menu", json!({})), &format!("Several tabs are shared ({listed}) and none is chosen"));
+    assert_has!(other.fails("read", json!({})), "give tab");
+    assert_has!(other.call("read", json!({ "tab": b })), "Delivery");
+    assert_has!(other.call("read", json!({})), "Delivery");
+
+    // new_tab false keeps the tab: the one named, else the current one.
+    let c = tab_of(
+        &agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order", "tab": b, "new_tab": false })),
+    );
+    assert_eq!(c, b);
+    assert_has!(agent.call("read", json!({})), "Mug Shop");
+    let d = tab_of(&agent.call("open", json!({ "url": world.url("form.html"), "goal": "order", "new_tab": false })));
+    assert_eq!(d, b);
+    assert_eq!(agent.call("tabs", json!({})).lines().count(), 2);
+    // Named and new: the new tab, and no other, is written to, and it is current from then on.
+    let e = tab_of(&agent.call("open", json!({ "url": world.url("form.html"), "goal": "order", "tab": a })));
+    assert!([a, b].iter().all(|t| *t != e));
+    assert_has!(agent.call("read", json!({})), "Delivery");
+    assert_has!(agent.call("read", json!({ "tab": a })), "Mug Shop");
+    let f = tab_of(&agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order", "new_tab": true })));
+    assert!([a, b, e].iter().all(|t| *t != f));
+    assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
+
+    // tabs with tab chooses as switch_to does, and back, forward and reload follow that tab.
+    assert_has!(agent.call("tabs", json!({ "tab": b })), &format!("{b} (current)"));
+    assert_has!(agent.fails("tabs", json!({ "switch_to": b, "tab": b })), "not both");
+    assert_eq!(tab_of(&agent.call("open", json!({ "url": "back", "goal": "order" }))), b);
+    assert_has!(agent.call("open", json!({ "url": "forward", "goal": "order" })), "Mug Shop");
+    assert_eq!(tab_of(&agent.call("open", json!({ "url": "reload", "goal": "order", "tab": f }))), f);
+    assert_has!(agent.call("read", json!({})), "Mug Shop");
+    assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
+    for tab in [a, b, e, f] {
+        agent.call("tabs", json!({ "close": tab }));
+    }
+}
+
 #[test]
 #[ignore = "needs a browser"]
 fn a_lost_connection_comes_back() {
