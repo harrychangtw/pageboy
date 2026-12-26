@@ -1,8 +1,8 @@
-// Carte's extension is a relay. It holds two pieces of state, the connection to
+// Pageboy's extension is a relay. It holds two pieces of state, the connection to
 // the native program and the list of tabs you share, and enforces one rule:
 // nothing reaches a tab that isn't on that list. Everything else is in Rust.
 
-const HOST = "dev.carte.bridge";
+const HOST = "dev.pageboy.bridge";
 const PROTOCOL = 1;
 const CDP_VERSION = "1.3";
 
@@ -40,9 +40,9 @@ async function unshare(tabId) {
 
 async function addToGroup(tabId) {
   const tab = await chrome.tabs.get(tabId);
-  const [group] = await chrome.tabGroups.query({ title: "Carte", windowId: tab.windowId });
+  const [group] = await chrome.tabGroups.query({ title: "Pageboy", windowId: tab.windowId });
   const groupId = await chrome.tabs.group(group ? { tabIds: tabId, groupId: group.id } : { tabIds: tabId });
-  if (!group) await chrome.tabGroups.update(groupId, { title: "Carte", color: "orange" });
+  if (!group) await chrome.tabGroups.update(groupId, { title: "Pageboy", color: "orange" });
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
@@ -174,7 +174,7 @@ function connect() {
   p.onDisconnect.addListener(() => {
     const why = chrome.runtime.lastError?.message ?? "closed";
     if (port === p) port = null;
-    console.info(`carte: native program not connected (${why})`);
+    console.info(`pageboy: native program not connected (${why})`);
     for (const tabId of [...attached]) detach(tabId);
     setTimeout(connect, retryMs);
     retryMs = Math.min(retryMs * 2, 30000);

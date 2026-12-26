@@ -1,12 +1,12 @@
-# Copy to ~/.carte/config.toml. Everything here is optional.
+# Copy to ~/.pageboy/config.toml. Everything here is optional.
 
 # The fast model that reads pages in its own context, so your agent doesn't.
-# Without it, Carte still works: plain rules pick the menu instead.
+# Without it, Pageboy still works: plain rules pick the menu instead.
 [reader]
 api = "openai"                          # or "anthropic", for a /v1/messages endpoint
 base_url = "http://localhost:8000/v1"   # "/chat/completions" is added to this
 model = "deepseek"
-api_key_env = "CARTE_READER_KEY"        # the variable's name, not the key
+api_key_env = "PAGEBOY_READER_KEY"    # the variable's name, not the key
 timeout_s = 20
 max_tokens = 1500
 
@@ -19,7 +19,7 @@ max_tokens = 1500
 [vision]
 base_url = "http://localhost:8001/v1"
 model = "your-vision-model"
-api_key_env = "CARTE_VISION_KEY"
+api_key_env = "PAGEBOY_VISION_KEY"
 
 [agent]
 sees_images = true    # false if the model behind your agent is text only
@@ -33,5 +33,5 @@ max_parts = 4
 block = []            # for example ["mybank.com"]; subdomains are included
 
 [download]
-dir = "~/Downloads/Carte"  # where download saves files
+dir = "~/Downloads/Pageboy"  # where download saves files
 max_mb = 200               # larger files are refused

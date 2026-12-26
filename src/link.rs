@@ -70,8 +70,8 @@ impl Link {
             }
         }
         bail!(
-            "No browser is connected. Open Chrome with the Carte extension switched on. \
-             If it is already open, run `carte doctor`."
+            "No browser is connected. Open Chrome with the Pageboy extension switched on. \
+             If it is already open, run `pageboy doctor`."
         )
     }
 
@@ -99,12 +99,12 @@ impl Link {
                     Ok(Incoming { id: None, .. }) => {
                         match serde_json::from_str(&line) {
                             Ok(event) => drop(events.send(event)),
-                            Err(e) => eprintln!("carte: unreadable event from the extension: {e}"),
+                            Err(e) => eprintln!("pageboy: unreadable event from the extension: {e}"),
                         }
                         continue;
                     }
                     Err(e) => {
-                        eprintln!("carte: unreadable message from the extension: {e}");
+                        eprintln!("pageboy: unreadable message from the extension: {e}");
                         continue;
                     }
                 };

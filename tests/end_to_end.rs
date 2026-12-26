@@ -3,7 +3,7 @@
 //! Needs Chrome for Testing or Chromium, as ordinary Chrome no longer loads
 //! extensions from the command line:
 //!
-//!     CARTE_TEST_CHROME=/path/to/chrome cargo test -- --ignored
+//!     PAGEBOY_TEST_CHROME=/path/to/chrome cargo test -- --ignored
 //!
 //! The reader and vision models are stand-ins that follow fixed rules.
 
@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CARTE: &str = env!("CARGO_BIN_EXE_carte");
+const PAGEBOY: &str = env!("CARGO_BIN_EXE_pageboy");
 
 // ---- pages and stand-in models --------------------------------------------
 
@@ -64,7 +64,7 @@ fn answer(mut stream: TcpStream) -> Option<()> {
     // Files for `download` to fetch: one needs the cookie that login.html sets.
     let mut extra_headers = String::new();
     let (status, kind, out) = if path == "/login.html" {
-        extra_headers.push_str("Set-Cookie: carte=let-in; Path=/\r\n");
+        extra_headers.push_str("Set-Cookie: pageboy=let-in; Path=/\r\n");
         (
             "200 OK",
             "text/html; charset=utf-8",
@@ -82,7 +82,7 @@ fn answer(mut stream: TcpStream) -> Option<()> {
         let known = path == "/files/report.txt" || path == "/files/big.bin" || path == "/files/stream.bin";
         if !known {
             ("404 Not Found", "text/plain", b"no such file".to_vec())
-        } else if !cookie.contains("carte=let-in") {
+        } else if !cookie.contains("pageboy=let-in") {
             ("403 Forbidden", "text/plain", b"sign in first".to_vec())
         } else {
             let big = path.ends_with("big.bin") || path.ends_with("stream.bin");
@@ -178,22 +178,22 @@ struct World {
 
 impl World {
     fn new(config: &str) -> World {
-        let chrome = std::env::var("CARTE_TEST_CHROME").expect("CARTE_TEST_CHROME names the browser to test with");
+        let chrome = std::env::var("PAGEBOY_TEST_CHROME").expect("PAGEBOY_TEST_CHROME names the browser to test with");
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let home = std::env::temp_dir().join(format!("carte-test-{}-{n}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("pageboy-test-{}-{n}", std::process::id()));
         let profile = home.join("profile");
         fs::create_dir_all(&profile).unwrap();
         let port = serve();
         // Chrome starts the native program from the test's own folder. Started from a folder under Documents, macOS
         // has been seen to hold it at its first file read.
-        fs::copy(CARTE, home.join("carte")).unwrap();
+        fs::copy(PAGEBOY, home.join("pageboy")).unwrap();
         let config = config.replace("PORT", &port.to_string()).replace("HOME", &home.to_string_lossy());
         fs::write(home.join("config.toml"), &config).unwrap();
-        let installed = Command::new(home.join("carte"))
+        let installed = Command::new(home.join("pageboy"))
             .args(["install", "--profile"])
             .arg(&profile)
-            .env("CARTE_HOME", &home)
+            .env("PAGEBOY_HOME", &home)
             .stdout(Stdio::null())
             .status();
         assert!(installed.unwrap().success());
@@ -204,8 +204,8 @@ impl World {
             .args(["--disable-background-networking", "--disable-component-update", "--window-size=1200,900"])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(format!("--load-extension={}/extension", env!("CARGO_MANIFEST_DIR")))
-            // No window unless `CARTE_TEST_CHROME_ARGS=--headed` asks for one, as someone may be using this computer.
-            .args(match std::env::var("CARTE_TEST_CHROME_ARGS").as_deref() {
+            // No window unless `PAGEBOY_TEST_CHROME_ARGS=--headed` asks for one, as someone may be using this computer.
+            .args(match std::env::var("PAGEBOY_TEST_CHROME_ARGS").as_deref() {
                 Ok("--headed") => vec![],
                 // Other flags keep the default, unless they say how the window is shown.
                 Ok(args) if args.split_whitespace().any(|f| f.starts_with("--headless")) => {
@@ -215,7 +215,7 @@ impl World {
                 Err(_) => vec!["--headless=new".to_owned()],
             })
             .arg("about:blank")
-            .env("CARTE_HOME", &home)
+            .env("PAGEBOY_HOME", &home)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0);
@@ -230,13 +230,13 @@ impl World {
     }
 
     fn agent(&self) -> Agent {
-        let mut process = Command::new(self.home.join("carte"))
+        let mut process = Command::new(self.home.join("pageboy"))
             .arg("mcp")
-            .env("CARTE_HOME", &self.home)
+            .env("PAGEBOY_HOME", &self.home)
             .env("NO_PROXY", "*")
             .env("TEST_KEY", "k")
             // Search asks this page of ours, never Google.
-            .env("CARTE_SEARCH_URL", format!("http://127.0.0.1:{}/ai.html?q={{q}}", self.port))
+            .env("PAGEBOY_SEARCH_URL", format!("http://127.0.0.1:{}/ai.html?q={{q}}", self.port))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -245,7 +245,7 @@ impl World {
         let output = BufReader::new(process.stdout.take().unwrap());
         let mut agent = Agent { process, input, output, next: 0 };
         let hello = agent.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
-        assert_eq!(hello["serverInfo"]["name"], "carte");
+        assert_eq!(hello["serverInfo"]["name"], "pageboy");
         agent
     }
 

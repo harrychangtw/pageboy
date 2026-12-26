@@ -193,7 +193,7 @@ mod tests {
     use super::{filename, folder, safe, save};
 
     fn temp() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("carte-download-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pageboy-download-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_private() {
-        let dir = temp().join("Carte");
+        let dir = temp().join("Pageboy");
         let made = folder(&dir.to_string_lossy()).unwrap();
         #[cfg(unix)]
         {

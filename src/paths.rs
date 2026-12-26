@@ -1,4 +1,4 @@
-//! Where Carte keeps things on disk: everything lives in one private folder.
+//! Where Pageboy keeps things on disk: everything lives in one private folder.
 
 use anyhow::{Context, Result};
 use std::{
@@ -7,13 +7,29 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// `~/.carte`, or `$CARTE_HOME`.
+/// `~/.pageboy`, or `$PAGEBOY_HOME`. Until `~/.pageboy` exists, a `~/.carte`
+/// (where Carte, the old name, kept things) is read instead and left as it is.
 pub fn home() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("CARTE_HOME") {
+    if let Some(dir) = std::env::var_os("PAGEBOY_HOME") {
         return Ok(dir.into());
     }
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    Ok(Path::new(&home).join(".carte"))
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    let (dir, old) = folder(&home, |path| path.exists());
+    if let Some(old) = old {
+        eprintln!("pageboy: reading {}, the old Carte folder, as {} does not exist yet", old.display(), dir.display());
+    }
+    Ok(dir)
+}
+
+/// The new folder, or the old one while only that exists. The second item
+/// names the old one when it was chosen.
+fn folder(home: &Path, exists: impl Fn(&Path) -> bool) -> (PathBuf, Option<PathBuf>) {
+    let new = home.join(".pageboy");
+    let old = home.join(".carte");
+    match (exists(&new), exists(&old)) {
+        (false, true) => (old.clone(), Some(old)),
+        _ => (new, None),
+    }
 }
 
 pub fn config_file() -> Result<PathBuf> {
@@ -32,4 +48,37 @@ pub fn run_dir() -> Result<PathBuf> {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
         .with_context(|| format!("could not make {} private", dir.display()))?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder;
+    use std::{
+        ffi::OsStr,
+        path::{Path, PathBuf},
+    };
+
+    /// A disk that holds only the folders named, wherever they are.
+    fn disk(names: &[&str]) -> impl Fn(&Path) -> bool {
+        move |path| path.file_name().is_some_and(|n| names.iter().any(|name| n == OsStr::new(name)))
+    }
+
+    #[test]
+    fn the_new_folder_is_used_once_it_exists() {
+        assert_eq!(folder(Path::new("/h"), disk(&[".pageboy"])), (PathBuf::from("/h/.pageboy"), None));
+        assert_eq!(folder(Path::new("/h"), disk(&[".pageboy", ".carte"])), (PathBuf::from("/h/.pageboy"), None));
+    }
+
+    #[test]
+    fn the_old_folder_is_read_while_only_it_exists() {
+        assert_eq!(
+            folder(Path::new("/h"), disk(&[".carte"])),
+            (PathBuf::from("/h/.carte"), Some(PathBuf::from("/h/.carte")))
+        );
+    }
+
+    #[test]
+    fn with_neither_folder_the_new_one_is_named() {
+        assert_eq!(folder(Path::new("/h"), disk(&[])), (PathBuf::from("/h/.pageboy"), None));
+    }
 }

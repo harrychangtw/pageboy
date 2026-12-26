@@ -10,15 +10,15 @@ function (sign, kind, n) {
   };
   let box = null;
   // The area found before, as the element this is called on may have been redrawn since.
-  const kept = kind === "none" && window.__carteArea;
+  const kept = kind === "none" && window.__pageboyArea;
   // Only for a thing inside that area, or one redrawn since. An area kept from an earlier step can be another pane's.
   if (kept?.isConnected && (!this.isConnected || kept.contains(this))) box = kept;
   if (!box) for (let e = up(this); e; e = up(e)) if (fits(e)) { box = e; break; }
   const root = document.scrollingElement;
   if (!box && fits(root)) box = root;
-  if (kind === "none") delete window.__carteArea;
-  else window.__carteArea = box;
-  if (!box) delete window.__carteArea;
+  if (kind === "none") delete window.__pageboyArea;
+  else window.__pageboyArea = box;
+  if (!box) delete window.__pageboyArea;
   if (!box) return { why: "nothing", before: null, top: 0, height: 0, most: 0, row: 0, rows: 0, first: null, last: null };
 
   // The rows are the first lot of alike children at the top of the area, two or more.

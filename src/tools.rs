@@ -406,7 +406,7 @@ impl Tools {
         }
         let whole = match &args.path {
             Some(path) => {
-                // The text as the page holds it: the page text Carte makes collapses white space.
+                // The text as the page holds it: the page text Pageboy makes collapses white space.
                 let held = self.browser.eval::<String>(tab, HELD).await?;
                 crate::pointer::node(&held, path).with_context(|| format!("path {path}"))?
             }
@@ -502,7 +502,7 @@ impl Tools {
                 tab,
                 None,
                 "Page.createIsolatedWorld",
-                json!({ "frameId": self.browser.main_frame(tab), "worldName": "carte" }),
+                json!({ "frameId": self.browser.main_frame(tab), "worldName": "pageboy" }),
             )
             .await?;
         let context = world["executionContextId"].clone();
@@ -553,7 +553,7 @@ impl Tools {
                 tab,
                 None,
                 "Runtime.evaluate",
-                in_world("__carteWatch.finish()"),
+                in_world("__pageboyWatch.finish()"),
             )
             .await;
         let _ = self.browser.run(tab, None, "Page.stopScreencast", json!({})).await;
@@ -650,8 +650,8 @@ impl Tools {
         let tab = self.usable_tab(args.tab).await?;
         let most = args.max_chars.map_or(4_000, |n| (n as usize).min(MOST));
         let script = include_str!("js/evaluate.js")
-            .replace("CARTE_MAX", &most.to_string())
-            .replace("CARTE_EXPRESSION", &args.code);
+            .replace("PAGEBOY_MAX", &most.to_string())
+            .replace("PAGEBOY_EXPRESSION", &args.code);
         let reply: Evaluated<Reply> = self.browser.cdp(tab, None, "Runtime.evaluate", evaluate(&script)).await?;
         let reply = reply.into_value()?;
         if let Some(error) = reply.error {
@@ -694,8 +694,8 @@ impl Tools {
             for from in (0..size).step_by(PART) {
                 let to = (from + PART).min(size);
                 let script = include_str!("js/part.js")
-                    .replace("CARTE_FROM", &from.to_string())
-                    .replace("CARTE_TO", &to.to_string());
+                    .replace("PAGEBOY_FROM", &from.to_string())
+                    .replace("PAGEBOY_TO", &to.to_string());
                 let part = self
                     .browser
                     .cdp::<Evaluated<Part>>(page.tab, None, "Runtime.evaluate", evaluate(&script))
@@ -749,7 +749,7 @@ impl Tools {
             bail!("{why}");
         }
         // The reply comes in parts, so the page is asked to wait until they end.
-        let script = include_str!("js/search.js").replace("CARTE_WAIT", "15000");
+        let script = include_str!("js/search.js").replace("PAGEBOY_WAIT", "15000");
         let found = self
             .browser
             .cdp::<Evaluated<Searched>>(tab, None, "Runtime.evaluate", evaluate(&script))
@@ -786,7 +786,7 @@ impl Tools {
         }
         if tabs.is_empty() {
             return text(
-                "No tabs are shared with you. Use open to start one, or ask the user to click Carte's button in a tab \
+                "No tabs are shared with you. Use open to start one, or ask the user to click Pageboy's button in a tab \
                  of theirs."
                     .into(),
             );
@@ -1082,7 +1082,7 @@ impl Tools {
                 return Ok(vec![Content::Jpeg(jpeg)]);
             }
             bail!(
-                "Your model can't take pictures and no [vision] model is set up in Carte's config, so there is \
+                "Your model can't take pictures and no [vision] model is set up in Pageboy's config, so there is \
                  nobody to look at this. Use read or menu instead."
             );
         };
@@ -1196,7 +1196,9 @@ fn evaluate(script: &str) -> Value {
 }
 
 fn fetch_script(url: &str, most: usize) -> String {
-    include_str!("js/fetch.js").replace("CARTE_MAX", &most.to_string()).replace("CARTE_URL", &json!(url).to_string())
+    include_str!("js/fetch.js")
+        .replace("PAGEBOY_MAX", &most.to_string())
+        .replace("PAGEBOY_URL", &json!(url).to_string())
 }
 
 /// What `evaluate.js` hands back.
@@ -1610,7 +1612,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "download",
-            "description": "Save a file to Downloads/Carte, fetched by the page so its login goes with it.",
+            "description": "Save a file to Downloads/Pageboy, fetched by the page so its login goes with it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1715,7 +1717,7 @@ mod tests {
         assert_eq!(sent_on(Some("https://cdn.example/a.zip"), &sites), None);
         assert_eq!(
             sent_on(Some("https://files.bank.example/a.zip"), &sites).unwrap(),
-            "The server sent the fetch on to https://files.bank.example/a.zip, which was refused: files.bank.example is on the block list in Carte's config. Nothing was saved."
+            "The server sent the fetch on to https://files.bank.example/a.zip, which was refused: files.bank.example is on the block list in Pageboy's config. Nothing was saved."
         );
     }
 

@@ -3,9 +3,9 @@
 // nothing came back. The bytes are counted as they arrive, so a file too large
 // is dropped before it is held whole.
 (async () => {
-  delete globalThis.__carteDownload;
+  delete globalThis.__pageboyDownload;
   try {
-    const response = await fetch(CARTE_URL, { credentials: "include" });
+    const response = await fetch(PAGEBOY_URL, { credentials: "include" });
     const facts = {
       status: response.status,
       statusText: response.statusText,
@@ -16,7 +16,7 @@
     if (!response.ok) return facts;
     // A length the server tells up front saves reading the rest.
     const told = Number(response.headers.get("content-length"));
-    if (told > CARTE_MAX) return { ...facts, tooLarge: told };
+    if (told > PAGEBOY_MAX) return { ...facts, tooLarge: told };
     const parts = [];
     let size = 0;
     const reader = response.body.getReader();
@@ -24,13 +24,13 @@
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > CARTE_MAX) {
+      if (size > PAGEBOY_MAX) {
         await reader.cancel();
         return { ...facts, tooLarge: size };
       }
       parts.push(value);
     }
-    globalThis.__carteDownload = new Blob(parts);
+    globalThis.__pageboyDownload = new Blob(parts);
     return { ...facts, size };
   } catch (error) {
     return { failed: String(error?.message ?? error) };

@@ -21,7 +21,7 @@ pub fn address(query: &str) -> String {
             _ => encoded.push_str(&format!("%{byte:02X}")),
         }
     }
-    std::env::var("CARTE_SEARCH_URL").unwrap_or_else(|_| PAGE.to_owned()).replace("{q}", &encoded)
+    std::env::var("PAGEBOY_SEARCH_URL").unwrap_or_else(|_| PAGE.to_owned()).replace("{q}", &encoded)
 }
 
 /// What `search.js` hands back from the page.

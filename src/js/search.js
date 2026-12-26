@@ -12,7 +12,7 @@
   // Before the reply starts, the page holds only the question and a label, which may stand still while Google
   // thinks. So the reply counts as done only once it has grown and then held still.
   let last = -1, still = 0, waited = 0, grown = false;
-  while (waited < CARTE_WAIT) {
+  while (waited < PAGEBOY_WAIT) {
     await pause(300);
     waited += 300;
     const now = length();
@@ -94,6 +94,6 @@
     links: sources.filter((s) => s.title),
     labels,
     // True when the wait ran out while the reply was still growing.
-    growing: waited >= CARTE_WAIT && still < 2500,
+    growing: waited >= PAGEBOY_WAIT && still < 2500,
   };
 })()

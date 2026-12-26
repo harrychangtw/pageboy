@@ -23,7 +23,7 @@ pub struct Gone;
 impl<'a> Element<'a> {
     pub async fn find(browser: &'a Browser, tab: i64, key: &'a NodeKey) -> Result<Element<'a>, Gone> {
         let session = key.session.as_deref();
-        let params = json!({ "backendNodeId": key.backend, "objectGroup": "carte" });
+        let params = json!({ "backendNodeId": key.backend, "objectGroup": "pageboy" });
         let found: Value = browser.cdp(tab, session, "DOM.resolveNode", params).await.map_err(|_| Gone)?;
         let object = found["object"]["objectId"].as_str().ok_or(Gone)?.to_owned();
         let element = Element { browser, tab, session, object };

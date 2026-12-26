@@ -1,4 +1,4 @@
-//! Carte: a browser harness that hands an agent a short menu instead of a page.
+//! Pageboy: a browser harness that hands an agent a short menu instead of a page.
 
 mod act;
 mod browser;
@@ -55,7 +55,7 @@ async fn main() -> Result<()> {
     if std::env::args().nth(1).is_some_and(|a| a.starts_with("chrome-extension://")) {
         let result = host::run().await;
         if let Err(e) = &result {
-            eprintln!("carte: {e:#}"); // Chrome keeps this in its own log
+            eprintln!("pageboy: {e:#}"); // Chrome keeps this in its own log
         }
         // Returning would wait for a read on stdin that may never end, and the
         // extension only reconnects once this process is gone.

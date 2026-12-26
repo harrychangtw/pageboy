@@ -1,4 +1,4 @@
-//! `carte install` and `carte doctor`.
+//! `pageboy install` and `pageboy doctor`.
 
 use crate::{browser::Browser, config::Config, model::Client, paths};
 use anyhow::{Context, Result, bail};
@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HOST_NAME: &str = "dev.carte.bridge";
+const HOST_NAME: &str = "dev.pageboy.bridge";
 /// Follows from the public key in the extension's manifest, so it is the same everywhere.
 pub const EXTENSION_ID: &str = "gdimacndlemijfnaggcajengjkllgida";
 
@@ -45,7 +45,7 @@ pub fn install(profile: Option<&Path>) -> Result<()> {
     let program = std::env::current_exe()?.canonicalize()?;
     let manifest = json!({
         "name": HOST_NAME,
-        "description": "Carte: connects the Carte extension to your agent",
+        "description": "Pageboy: connects the Pageboy extension to your agent",
         "path": program,
         "type": "stdio",
         "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
@@ -66,8 +66,8 @@ pub fn install(profile: Option<&Path>) -> Result<()> {
         println!("Set up for {name}: {}", file.display());
     }
     paths::run_dir()?;
-    println!("\nNext, load the extension folder in chrome://extensions, then run `carte doctor`.");
-    println!("Run `carte install` again if you ever move this program from {}.", program.display());
+    println!("\nNext, load the extension folder in chrome://extensions, then run `pageboy doctor`.");
+    println!("Run `pageboy install` again if you ever move this program from {}.", program.display());
     Ok(())
 }
 
@@ -93,14 +93,14 @@ pub async fn doctor() -> Result<()> {
         check(
             name,
             match () {
-                _ if path == program => Ok("knows about Carte".into()),
-                _ if path.is_file() => Ok(format!("knows about Carte, but starts {}", path.display())),
-                _ => Err(anyhow::anyhow!("points to {}, which is gone. Run `carte install`.", path.display())),
+                _ if path == program => Ok("knows about Pageboy".into()),
+                _ if path.is_file() => Ok(format!("knows about Pageboy, but starts {}", path.display())),
+                _ => Err(anyhow::anyhow!("points to {}, which is gone. Run `pageboy install`.", path.display())),
             },
         );
     }
     if registered == 0 {
-        check("Browser", Err(anyhow::anyhow!("none knows about Carte yet. Run `carte install`.")));
+        check("Browser", Err(anyhow::anyhow!("none knows about Pageboy yet. Run `pageboy install`.")));
     }
 
     let browser = Browser::new();

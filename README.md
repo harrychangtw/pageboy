@@ -1,4 +1,4 @@
-# Carte
+# Pageboy
 
 A browser harness for agents that run on your own models. It works in the Chrome you already use, and gives the agent a
 short menu to pick from instead of a whole page.
@@ -13,13 +13,13 @@ agent → open  shop.example, goal "remove the red mug and check out"
 agent → act   [{"pick": 1}, {"pick": 2}]
 ```
 
-Claude in Chrome needs a direct Anthropic plan, so it is off when Claude Code points at your own endpoint. Carte is an
+Claude in Chrome needs a direct Anthropic plan, so it is off when Claude Code points at your own endpoint. Pageboy is an
 ordinary MCP server, so it works with whatever model sits behind Claude Code, and with any other MCP client.
 
 ## How it works
 
 ```
-Claude Code ──MCP──▶ carte ──socket──▶ carte (started by Chrome) ──native messaging──▶ extension ──▶ your tabs
+Claude Code ──MCP──▶ pageboy ──socket──▶ pageboy (started by Chrome) ──native messaging──▶ extension ──▶ your tabs
                        │
                        └──▶ reader model: page + goal in, menu out. A fresh context every time.
 ```
@@ -40,7 +40,7 @@ You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
 
    ```sh
    cargo install --path .
-   carte install
+   pageboy install
    ```
 
 2. Open `chrome://extensions`, switch on **Developer mode**, press **Load unpacked** and choose the `extension` folder.
@@ -48,7 +48,7 @@ You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
 3. Set up your models. This works without them, only less well.
 
    ```sh
-   cp config.example.toml ~/.carte/config.toml   # then put in your address and model name
+   cp config.example.toml ~/.pageboy/config.toml   # then put in your address and model name
    ```
 
    Remove the `[vision]` part if you have no model that can see. Keys stay in environment variables, and the file names
@@ -57,20 +57,25 @@ You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
 4. Check every link of the chain:
 
    ```sh
-   carte doctor
+   pageboy doctor
    ```
 
 5. Add it to Claude Code. `--env` passes your key along, so leave it out if your server needs none.
 
    ```sh
-   claude mcp add carte --scope user --env CARTE_READER_KEY="$CARTE_READER_KEY" -- "$(which carte)" mcp
+   claude mcp add pageboy --scope user --env PAGEBOY_READER_KEY="$PAGEBOY_READER_KEY" -- "$(which pageboy)" mcp
    ```
 
 Linux works the same way. Windows isn't supported yet.
 
+Pageboy was called Carte until December 2026. Pageboy keeps its settings in `~/.pageboy`. While that folder does not exist
+and `~/.carte` does, it reads `~/.carte` instead and says so when it starts; nothing in either folder is moved. Load the
+`extension` folder again as in step 2, since the extension has a new name, and add the server under its new name as in
+step 5.
+
 ## Using it
 
-The agent opens tabs of its own, in a tab group called Carte. To let it use a tab you already have open, click Carte's
+The agent opens tabs of its own, in a tab group called Pageboy. To let it use a tab you already have open, click Pageboy's
 button in the toolbar while on that tab, and click again to take it back. Chrome shows a bar while a tab is being
 driven. **Cancel** on that bar also takes the tab back.
 
@@ -84,7 +89,7 @@ driven. **Cancel** on that bar also takes the tab back.
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists the shared tabs, and switches to or closes one |
 | `js` | Runs JavaScript in the page, as the user, and returns its value as text |
-| `download` | Saves a file the page fetches with its login, in `~/Downloads/Carte/` |
+| `download` | Saves a file the page fetches with its login, in `~/Downloads/Pageboy/` |
 | `search` | Asks Google's AI mode, and returns the answer with up to ten sources |
 
 The ten descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
@@ -163,7 +168,7 @@ act  [{"locator": {"role": "button", "name": "Send"}}, {"locator": {"text": "Ord
 - The locator is matched against the page as it is when its step runs, so it finds the new row after a redraw in the
   same call. A thing that is replaced on the way to it is found again, up to three times.
 - Nothing matching, or more than one thing matching, is an error that names up to five near matches with their menu
-  numbers. Carte never chooses between two.
+  numbers. Pageboy never chooses between two.
 - A locator is slower than a number, since the page is read again for it. Use numbers while they work.
 
 With a number or a locator, a scroll step moves the area around that thing, a list or pane inside the page, not the
@@ -197,24 +202,24 @@ read  {"path": "", "max_chars": 50000}              the whole document
 - A page that is not JSON, or a path with no node, is an error that says what is there: the first keys, or how long
   the array is.
 - A question and a path can't be given together. `from` counts from the start of the node the path names.
-- When the reader answers a question with nothing, or with something that is not JSON, Carte asks it once more. A
+- When the reader answers a question with nothing, or with something that is not JSON, Pageboy asks it once more. A
   server that can't be reached or that answers with an error is not asked again. A reader that answers nothing every
   time is asked twice for each question.
 
 ## Things to know
 
-- **It acts as you.** In a shared tab the agent can do whatever you could, and Carte doesn't ask before it buys, sends or
+- **It acts as you.** In a shared tab the agent can do whatever you could, and Pageboy doesn't ask before it buys, sends or
   deletes. Your agent's own permission prompts are the check on that. Put sites it must never touch in `[sites] block`.
 - **Page text goes to your reader model.** Password fields are the exception: what's in them never leaves the browser.
 - **JavaScript runs as the page.** `js` runs what your agent asks for, so it can do what the page's own scripts can:
   read what you see there, act as you, and change or send anything. Its value comes back as text, cut at 4,000
-  characters unless asked otherwise, and whatever the page's scripts do meanwhile can interfere. Carte checks
+  characters unless asked otherwise, and whatever the page's scripts do meanwhile can interfere. Pageboy checks
   nothing of what is run; your agent's permission prompts are the check on it. The block list holds for the tab
   the code runs in, not for what the code itself fetches or opens.
 - **Downloads use the tab's login.** `download` has the page fetch the file, so cookies go with it and nothing is
-  sent anywhere else. Files land in `~/Downloads/Carte/`, readable by you only, and never replace one that is
+  sent anywhere else. Files land in `~/Downloads/Pageboy/`, readable by you only, and never replace one that is
   there. A file over the limit in `[download]` is refused, 200 MB by default.
-- **A locator reads the page again.** Each step with a locator reads the page once more, and that text stays in Carte:
+- **A locator reads the page again.** Each step with a locator reads the page once more, and that text stays in Pageboy:
   nothing more goes to a model. It only finds what is on the page at that moment, so a row a long list has not drawn
   yet cannot be found. Scroll first.
 - **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
@@ -225,17 +230,17 @@ read  {"path": "", "max_chars": 50000}              the whole document
   before is given again, with its numbers. Scrolling counts as a change. A screenshot is about 2,600 tokens, a menu
   with 12 entries about 900.
 - **Tool search.** Claude Code normally holds MCP tools back until its model searches for them. Self-hosted servers may
-  not know that format, so Carte asks to have its tools loaded from the start.
-- **What Chrome lets Carte see.** The extension asks for `debugger`, `nativeMessaging`, `tabs`, `tabGroups`, `storage`
+  not know that format, so Pageboy asks to have its tools loaded from the start.
+- **What Chrome lets Pageboy see.** The extension asks for `debugger`, `nativeMessaging`, `tabs`, `tabGroups`, `storage`
   and `alarms`. The debugger is attached only to tabs shared with the agent (or opened by it), to read the page and send
-  mouse and keyboard input; every other tab is refused. Shared tabs sit in a tab group called "Carte", and the toolbar
+  mouse and keyboard input; every other tab is refused. Shared tabs sit in a tab group called "Pageboy", and the toolbar
   button, the Cancel bar or closing the tab takes them back.
 
 ## Limits of this version
 
 - No file uploads, no dragging, and no reading of the console or network.
 - `download` gets a file only as the page itself could: a server that lets the page show a file but not read it
-  across sites (CORS) refuses, and Carte says so. One download may take at most 30 seconds per step.
+  across sites (CORS) refuses, and Pageboy says so. One download may take at most 30 seconds per step.
 - Chrome's own pages, the Web Store and local files are off limits.
 - A locator finds only what is on the page now. A long list that draws rows as they scroll into view has to be scrolled
   before a far-off row can be found.
@@ -247,15 +252,15 @@ read  {"path": "", "max_chars": 50000}              the whole document
 
 ```sh
 cargo test                                                    # no browser needed
-CARTE_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real one
+PAGEBOY_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real one
 ```
 
 The second needs Chrome for Testing or Chromium, since ordinary Chrome no longer loads extensions from the command line.
 `npx @puppeteer/browsers install chrome@stable` gets one. The models in those tests are stand-ins that follow fixed
-rules, and `search` in them asks a page of Carte's own, never Google.
+rules, and `search` in them asks a page of Pageboy's own, never Google.
 
 The browser runs with no window, so the tests can run while someone is using the computer. Set
-`CARTE_TEST_CHROME_ARGS=--headed` to watch them in a window. Other flags are passed on to the browser, as
+`PAGEBOY_TEST_CHROME_ARGS=--headed` to watch them in a window. Other flags are passed on to the browser, as
 `--no-sandbox` when running as root; `xvfb-run` is for Linux without a screen.
 
 | File | Holds |

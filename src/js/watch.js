@@ -2,7 +2,7 @@
 // where each visible element is and how opaque it is, keeping only changes.
 (() => {
   const MOST = 800;
-  const watch = (globalThis.__carteWatch = { on: true, frames: [], tracks: new Map(), late: 0 });
+  const watch = (globalThis.__pageboyWatch = { on: true, frames: [], tracks: new Map(), late: 0 });
   const describe = (e) => {
     const id = e.id ? `#${e.id}` : [...(e.classList ?? [])].slice(0, 2).map((c) => `.${c}`).join("");
     const text = (e.getAttribute("aria-label") || e.innerText || "").trim().replace(/\s+/g, " ").slice(0, 40);

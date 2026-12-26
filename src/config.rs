@@ -1,4 +1,4 @@
-//! `~/.carte/config.toml`. Every setting has a default, and the file is optional.
+//! `~/.pageboy/config.toml`. Every setting has a default, and the file is optional.
 
 use crate::paths;
 use anyhow::{Context, Result, bail};
@@ -98,7 +98,7 @@ pub struct Download {
 
 impl Default for Download {
     fn default() -> Self {
-        Download { dir: "~/Downloads/Carte".into(), max_mb: 200 }
+        Download { dir: "~/Downloads/Pageboy".into(), max_mb: 200 }
     }
 }
 
@@ -130,7 +130,7 @@ impl Config {
         let dir = config.download.dir.trim();
         let full = dir.starts_with('/') || dir.strip_prefix("~/").is_some_and(|rest| !rest.trim().is_empty());
         if !full {
-            bail!("[download] dir must be a full path, such as \"~/Downloads/Carte\" or \"/tmp/out\", not \"{dir}\"");
+            bail!("[download] dir must be a full path, such as \"~/Downloads/Pageboy\" or \"/tmp/out\", not \"{dir}\"");
         }
         Ok(config)
     }
@@ -168,7 +168,7 @@ impl Sites {
             host == b || host.strip_suffix(&b).is_some_and(|rest| rest.ends_with('.'))
         });
         if blocked {
-            bail!("{host} is on the block list in Carte's config.");
+            bail!("{host} is on the block list in Pageboy's config.");
         }
         Ok(())
     }
@@ -193,12 +193,12 @@ mod tests {
         let dir = |dir: &str| Config::parse(&format!("[download]\ndir = \"{dir}\"")).err().map(|e| e.to_string());
         assert_eq!(
             dir("out").as_deref(),
-            Some("[download] dir must be a full path, such as \"~/Downloads/Carte\" or \"/tmp/out\", not \"out\"")
+            Some("[download] dir must be a full path, such as \"~/Downloads/Pageboy\" or \"/tmp/out\", not \"out\"")
         );
         assert_eq!(
             dir("~"),
             Some(
-                "[download] dir must be a full path, such as \"~/Downloads/Carte\" or \"/tmp/out\", not \"~\""
+                "[download] dir must be a full path, such as \"~/Downloads/Pageboy\" or \"/tmp/out\", not \"~\""
                     .to_owned()
             )
         );
