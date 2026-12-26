@@ -1,6 +1,6 @@
 # How long a call takes
 
-Part of "How much context it costs" in the [README](../README.md#how-much-context-it-costs); the token tables are there.
+Part of "How much context it costs" in the [README](../README.md#how-much-context-it-costs); the token table is there.
 
 # How long a call takes
 
@@ -39,4 +39,3 @@ How to read this:
   and without the trip back to the agent. So this table does not say which tool is fastest from start to finish.
 
 The full write-up and the benchmark scripts are kept outside this repository.
-

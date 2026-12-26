@@ -1,7 +1,6 @@
 # The tools in detail
 
 How each of Pageboy's tools behaves in the cases the one-line descriptions in the [README](../README.md) leave out.
-Line lengths are the same as the README's; nothing here adds a feature.
 
 ## Working in several tabs
 
@@ -13,7 +12,8 @@ agent → tabs
         1740189 "Order 42" https://shop.example/orders/42
 ```
 
-- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js`, `download`, `upload` and `search` take a `tab` id, as text or a number. The call works in
+- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js`, `download`, `upload` and `search` take a `tab` id, as text or a
+  number. The call works in
   that tab, which is then the current one: a call that leaves `tab` out uses the current tab, so one call with `tab` is
   enough to move over, as `switch_to` is.
 - A tab that isn't shared is refused, and the answer lists the ids that are. With several tabs shared, none current and
