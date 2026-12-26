@@ -5,6 +5,7 @@ use crate::{
     snapshot::{NodeKey, cut},
 };
 use anyhow::{Context, Result, bail};
+
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -137,6 +138,16 @@ impl<'a> Element<'a> {
         Ok((quad[0].as_f64().context("frame has no position")?, quad[1].as_f64().context("frame has no position")?))
     }
 
+    /// Scrolls the area around the element that scrolls, and says how it sits afterwards.
+    pub async fn scroll(&self, way: Way) -> Result<Scrolled> {
+        self.call(include_str!("js/scroll.js"), &[json!(way.sign), json!(way.how_name()), json!(way.rows())]).await
+    }
+
+    /// Where the element's scroll area sits, after the page has had time to draw what scrolled in.
+    pub async fn scrolled(&self) -> Result<Scrolled> {
+        self.call(include_str!("js/scroll.js"), &[json!(0), json!("none"), json!(0)]).await
+    }
+
     /// Replaces a field's content. Returns what the field holds afterwards.
     pub async fn fill(&self, text: &str) -> Result<String> {
         let kind: String = self.call(include_str!("js/field.js"), &[]).await?;
@@ -191,6 +202,151 @@ impl<'a> Element<'a> {
 /// `callFunctionOn` wants a bare function, without the comment above it.
 fn without_comments(function: &str) -> String {
     function.lines().skip_while(|l| l.starts_with("//")).collect::<Vec<_>>().join("\n")
+}
+
+/// How far to scroll an area: a screen, a number of rows, or to an end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    Screen,
+    Rows(u32),
+    Edge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// 1 down, -1 up.
+    sign: f64,
+    how: How,
+}
+
+impl Way {
+    /// `down`, `up`, `top`, `bottom`, or `down N` and `up N` with `rows` or `screens` after.
+    pub fn parse(words: &str) -> Result<Way> {
+        let lower = words.trim().to_lowercase();
+        let parts: Vec<_> = lower.split_whitespace().collect();
+        let (sign, how) = match parts[..] {
+            [way] => match way {
+                "down" => (1.0, How::Screen),
+                "up" => (-1.0, How::Screen),
+                "top" => (-1.0, How::Edge),
+                "bottom" => (1.0, How::Edge),
+                _ => bail!("scroll goes down, up, top or bottom, not \"{words}\""),
+            },
+            [way, n] => Way::numbered(way, n, "")?,
+            [way, n, unit] if ["row", "rows", "screen", "screens"].contains(&unit) => Way::numbered(way, n, unit)?,
+            [way, ..] if ["down", "up"].contains(&way) => {
+                bail!("scroll goes down, up, top or bottom, or down or up with a number of rows or screens")
+            }
+            _ => bail!("scroll goes down, up, top or bottom, not \"{words}\""),
+        };
+        Ok(Way { sign, how })
+    }
+
+    fn numbered(way: &str, count: &str, unit: &str) -> Result<(f64, How)> {
+        let sign = match way {
+            "down" => 1.0,
+            "up" => -1.0,
+            _ => bail!("scroll goes down or up by a number, not \"{way} {count}\""),
+        };
+        let n: u32 = count
+            .parse()
+            .map_err(|_| anyhow::anyhow!("scroll takes a whole number of rows or screens, not \"{count}\""))?;
+        if n == 0 {
+            bail!("scroll by 0 moves nothing. Give 1 or more.");
+        }
+        let how = if unit.starts_with("screen") { How::Screen } else { How::Rows(n) };
+        Ok((sign, how))
+    }
+
+    fn how_name(&self) -> &'static str {
+        match self.how {
+            How::Screen => "screen",
+            How::Rows(_) => "rows",
+            How::Edge => "edge",
+        }
+    }
+
+    fn rows(&self) -> u32 {
+        match self.how {
+            How::Rows(n) => n,
+            How::Screen | How::Edge => 0,
+        }
+    }
+
+    /// How the agent asked for it.
+    fn said(&self) -> String {
+        let way = if self.sign > 0.0 { "down" } else { "up" };
+        match self.how {
+            How::Screen => way.into(),
+            How::Rows(n) => format!("{way} {n} rows"),
+            How::Edge if self.sign > 0.0 => "bottom".into(),
+            How::Edge => "top".into(),
+        }
+    }
+
+    /// What a scroll by this way came to.
+    pub fn describe(&self, was: &Scrolled, now: &Scrolled) -> String {
+        let area = now.area();
+        let moved = now.top - was.top;
+        if moved.abs() < 1.0 {
+            return if self.how == How::Edge {
+                let end = if self.sign > 0.0 { "bottom" } else { "top" };
+                let there = if (now.top - now.most).abs() < 2.0 || now.top < 2.0 {
+                    format!("{area} is already at its {end}")
+                } else {
+                    format!("{area} did not move towards its {end}")
+                };
+                format!(
+                    "It did not move: {there}. It sits at {top} px of {most} px.",
+                    top = now.top.max(0.0) as i64,
+                    most = now.most.max(0.0) as i64
+                )
+            } else {
+                format!(
+                    "It did not move. {area} sits at {top} px of {most} px.",
+                    top = now.top.max(0.0) as i64,
+                    most = now.most.max(0.0) as i64
+                )
+            };
+        }
+        let how = match self.how {
+            How::Rows(_) => format!(" ({n} rows at {row:.0} px)", n = self.rows(), row = now.row),
+            _ => String::new(),
+        };
+        let mut out = format!("Scrolled {} in {area}: {moved:.0} px down{how}.", self.said());
+        if let (Some((first, a)), Some((last, b))) = (&now.first, &now.last) {
+            out.push_str(&format!(
+                " Rows {first} to {last} of {rows} are in view, from \"{a}\" to \"{b}\".",
+                rows = now.rows
+            ));
+        } else {
+            let seen = ((now.top + now.height) / (now.most + now.height).max(1.0) * 100.0).min(100.0);
+            out.push_str(&format!(" It now sits {seen:.0}% of the way down."));
+        }
+        out
+    }
+}
+
+impl Scrolled {
+    fn area(&self) -> String {
+        self.box_.as_ref().map_or("the page", |b| b.as_str()).to_owned()
+    }
+}
+
+/// What `scroll.js` hands back.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scrolled {
+    /// Why nothing can be scrolled, when nothing can.
+    pub why: Option<String>,
+    box_: Option<String>,
+    top: f64,
+    most: f64,
+    height: f64,
+    pub row: f64,
+    pub rows: usize,
+    first: Option<(usize, String)>,
+    last: Option<(usize, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -329,12 +485,63 @@ mod tests {
     }
 
     #[test]
+    fn scroll_ways() {
+        assert_eq!(Way::parse("down").unwrap(), Way { sign: 1.0, how: How::Screen });
+        assert_eq!(Way::parse(" Up ").unwrap().sign, -1.0);
+        assert_eq!(Way::parse("top").unwrap(), Way { sign: -1.0, how: How::Edge });
+        assert_eq!(Way::parse("bottom").unwrap().said(), "bottom");
+        for words in ["down 3", "down 3 rows", "DOWN 3 row"] {
+            assert_eq!(Way::parse(words).unwrap(), Way { sign: 1.0, how: How::Rows(3) }, "{words}");
+        }
+        assert_eq!(Way::parse("down 3").unwrap().said(), "down 3 rows");
+        assert_eq!(Way::parse("up 2 screens").unwrap().how, How::Screen);
+        for words in ["sideways", "down 0", "down x", "top 3", "down -1", "down 1.5", "down 3 pages", ""] {
+            assert!(Way::parse(words).is_err(), "{words}");
+        }
+        let scrolled = |top: f64, first: Option<usize>, last: Option<usize>| Scrolled {
+            why: None,
+            box_: Some("ul#inbox".into()),
+            top,
+            most: 2_000.0,
+            height: 300.0,
+            row: 40.0,
+            rows: 100,
+            first: first.map(|n| (n, format!("Mail {n}"))),
+            last: last.map(|n| (n, format!("Mail {n}"))),
+        };
+        let way = Way::parse("down 5").unwrap();
+        assert_eq!(
+            way.describe(&scrolled(0.0, Some(1), Some(7)), &scrolled(200.0, Some(6), Some(12))),
+            "Scrolled down 5 rows in ul#inbox: 200 px down (5 rows at 40 px). Rows 6 to 12 of 100 are in view, from \"Mail 6\" to \"Mail 12\"."
+        );
+        assert_eq!(
+            Way::parse("bottom").unwrap().describe(&scrolled(0.0, None, None), &scrolled(2_000.0, None, None)),
+            "Scrolled bottom in ul#inbox: 2000 px down. It now sits 100% of the way down."
+        );
+        assert_eq!(
+            Way::parse("down").unwrap().describe(&scrolled(100.0, None, None), &scrolled(100.0, None, None)),
+            "It did not move. ul#inbox sits at 100 px of 2000 px."
+        );
+        assert_eq!(
+            Way::parse("top").unwrap().describe(&scrolled(0.0, None, None), &scrolled(0.0, None, None)),
+            "It did not move: ul#inbox is already at its top. It sits at 0 px of 2000 px."
+        );
+        let page = scrolled(300.0, None, None);
+        let mut now = scrolled(500.0, None, None);
+        now.box_ = None;
+        assert!(
+            Way::parse("down").unwrap().describe(&page, &now).starts_with("Scrolled down in the page: 200 px down.")
+        );
+    }
+
+    #[test]
     fn scripts_are_bare_functions() {
         for script in [
             include_str!("js/aim.js"),
             include_str!("js/field.js"),
             include_str!("js/value.js"),
             include_str!("js/select.js"),
+            include_str!("js/scroll.js"),
         ] {
             assert!(without_comments(script).starts_with("function ("));
         }

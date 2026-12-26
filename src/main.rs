@@ -6,6 +6,7 @@ mod config;
 mod download;
 mod host;
 mod link;
+mod locator;
 mod mcp;
 #[cfg(test)]
 mod measure;

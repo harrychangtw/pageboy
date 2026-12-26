@@ -86,6 +86,12 @@ impl Session {
         }
     }
 
+    /// The menu numbers this tab has given out, for things found by a locator.
+    pub fn numbers(&self, tab: i64) -> &HashMap<NodeKey, u32> {
+        static NONE: std::sync::OnceLock<HashMap<NodeKey, u32>> = std::sync::OnceLock::new();
+        self.seen.get(&tab).map_or_else(|| NONE.get_or_init(HashMap::new), |s| &s.numbers)
+    }
+
     /// A menu number now stands for this element, found again after a redraw.
     pub fn rebind(&mut self, tab: i64, pick: u32, offered: &Offered) {
         let seen = self.seen.entry(tab).or_default();

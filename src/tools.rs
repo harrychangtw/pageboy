@@ -1,10 +1,12 @@
 //! What the agent can do. Each tool answers in as few words as will do.
 
 use crate::{
-    act::{self, Element, Mouse},
+    act::{self, Element, Mouse, Way},
     browser::{Browser, Evaluated, Tab},
     config::Config,
-    download, menu,
+    download,
+    locator::{Found, Locator, Target},
+    menu,
     model::Client,
     motion::Recording,
     pictures,
@@ -49,7 +51,10 @@ pub struct MenuArgs {
 #[serde(deny_unknown_fields)]
 pub struct Step {
     #[serde(default, deserialize_with = "number")]
-    pick: Option<u32>,
+    pub(crate) pick: Option<u32>,
+    /// A thing found on the page as it is when the step runs, instead of `pick`.
+    #[serde(default)]
+    pub(crate) locator: Option<Locator>,
     #[serde(rename = "do")]
     action: Option<Action>,
     text: Option<String>,
@@ -93,6 +98,8 @@ pub struct Look {
     pick: Option<u32>,
     #[serde(default)]
     full_page: bool,
+    #[serde(default)]
+    locator: Option<Locator>,
 }
 
 #[derive(Deserialize)]
@@ -333,10 +340,22 @@ impl Tools {
         let tab = self.usable_tab().await?;
         self.browser.show(tab).await?;
         let mut params = json!({ "format": "jpeg", "quality": 85 });
-        if let Some(pick) = args.pick {
-            let offered = self.session.offered(tab, pick)?;
-            let found = Element::find(&self.browser, tab, &offered.key).await;
-            let element = found.map_err(|_| anyhow::anyhow!("{pick} is no longer on the page."))?;
+        let close_up = match (args.pick, args.locator) {
+            (Some(_), Some(_)) => bail!("give pick or locator, not both"),
+            (Some(pick), None) => {
+                let offered = self.session.offered(tab, pick)?;
+                Some((pick.to_string(), offered.key))
+            }
+            (None, Some(locator)) => {
+                let found = self.locate(tab, &locator).await?;
+                Some((found.label(), found.key))
+            }
+            (None, None) => None,
+        };
+        if let Some((label, key)) = close_up {
+            let element = Element::find(&self.browser, tab, &key)
+                .await
+                .map_err(|_| anyhow::anyhow!("{label} is no longer on the page."))?;
             let [x, y, w, h] = element.area().await?;
             // Some surroundings show whether it's aligned and spaced well.
             let pad = 24.0;
@@ -377,11 +396,11 @@ impl Tools {
         // Hidden tabs draw no frames, so there would be nothing to measure.
         self.browser.show(tab).await?;
         // Find and scroll to the element first, or the scrolling would be measured too.
-        if let Some(pick) = args.step.as_ref().and_then(|s| s.pick) {
-            let (_, offered) = self.element_key(tab, pick).await?;
-            let found = Element::find(&self.browser, tab, &offered.key).await;
-            if let Ok(element) = found {
-                element.aim().await.with_context(|| format!("{pick} can't be used: "))?;
+        if let Some(target) = args.step.as_ref().map(Target::of).transpose()?.flatten() {
+            let found = self.resolve(tab, &target).await?;
+            if let Ok(element) = Element::find(&self.browser, tab, &found.key).await {
+                let label = found.label();
+                element.aim().await.with_context(|| format!("{label} can't be used: "))?;
             }
         }
 
@@ -648,11 +667,12 @@ impl Tools {
 
     async fn step(&mut self, tab: i64, step: &Step) -> Result<String> {
         let words = step.text.as_deref();
-        let action = match (step.action, step.pick, words) {
+        let target = Target::of(step)?;
+        let action = match (step.action, &target, words) {
             (Some(action), ..) => action,
             (None, Some(_), Some(_)) => Action::Type,
             (None, Some(_), None) => Action::Click,
-            (None, None, _) => bail!("say what to do, or give the number of a menu entry as pick"),
+            (None, None, _) => bail!("say what to do, or give a pick or a locator"),
         };
         if action != Action::Dialog
             && let Some(dialog) = self.browser.dialog(tab)
@@ -662,17 +682,13 @@ impl Tools {
         match action {
             Action::Press => {
                 let keys = words.context("press needs text, such as \"Enter\"")?;
-                if let Some(pick) = step.pick {
-                    let (_, offered) = self.element_key(tab, pick).await?;
+                if let Some(target) = &target {
+                    let found = self.resolve(tab, target).await?;
+                    let (session, backend) = (found.key.session.as_deref(), found.key.backend);
                     self.browser
-                        .run(
-                            tab,
-                            offered.key.session.as_deref(),
-                            "DOM.focus",
-                            json!({ "backendNodeId": offered.key.backend }),
-                        )
+                        .run(tab, session, "DOM.focus", json!({ "backendNodeId": backend }))
                         .await
-                        .with_context(|| format!("{pick} can't take the keyboard"))?;
+                        .with_context(|| format!("{} can't take the keyboard", found.label()))?;
                 }
                 self.browser.unless_dialog(tab, act::press(&self.browser, tab, keys)).await?;
                 return Ok(format!("Pressed {keys}."));
@@ -692,36 +708,47 @@ impl Tools {
                 let dialog = self.browser.answer_dialog(tab, accept, typed).await?;
                 return Ok(format!("{} the {}.", if accept { "Accepted" } else { "Dismissed" }, dialog.kind));
             }
-            Action::Scroll if step.pick.is_none() || words.is_some() => return self.scroll(tab, step).await,
+            Action::Scroll if words.is_some() => {
+                return match &target {
+                    Some(target) => self.scroll_within(tab, target, words.unwrap_or_default()).await,
+                    None => self.scroll(tab, step).await,
+                };
+            }
             _ => {}
         }
 
-        let pick = step.pick.with_context(|| format!("{action:?} needs a pick").to_lowercase())?;
-        let (found_again, offered) = self.element_key(tab, pick).await?;
+        let target = target.with_context(|| format!("{action:?} needs a pick or a locator").to_lowercase())?;
+        let (found_again, found) = match target {
+            Target::Pick(pick) => {
+                let (again, offered) = self.element_key(tab, pick).await?;
+                (again, Found { key: offered.key, role: offered.role, name: offered.name, pick: Some(pick) })
+            }
+            Target::Locator(locator) => (false, self.locate(tab, &locator).await?),
+        };
         let browser = self.browser.clone();
-        let name = format!("{} \"{}\"", offered.role, cut(&offered.name, 60));
-        let element = Element::find(&browser, tab, &offered.key)
+        let label = found.label();
+        let element = Element::find(&browser, tab, &found.key)
             .await
-            .map_err(|_| anyhow::anyhow!("{pick} ({name}) is no longer on the page. Call menu for a new one."))?;
-        let blocked = || format!("{pick} ({name}) can't be used");
+            .map_err(|_| anyhow::anyhow!("{label} is no longer on the page. Call menu for a new one."))?;
+        let blocked = || format!("{label} can't be used");
         if action != Action::Scroll && element.disabled().await? {
-            bail!("{pick} ({name}) is disabled.");
+            bail!("{label} is disabled.");
         }
         let mut said = match action {
             Action::Select => {
                 let label = words.context("select needs the option's label as text")?;
                 let chosen = element.choose(label).await.with_context(blocked)?;
-                format!("Chose \"{chosen}\" in {pick} {name}.")
+                format!("Chose \"{chosen}\" in {label}.")
             }
             Action::Type => {
                 let typed = words.context("type needs text")?;
                 let held = element.fill(typed).await.with_context(blocked)?;
-                if offered.role == "password field" {
-                    format!("Typed {} characters into {pick} {name}.", typed.chars().count())
+                if found.role == "password field" {
+                    format!("Typed {} characters into {label}.", typed.chars().count())
                 } else if held.trim() == typed.trim() {
-                    format!("Typed \"{}\" into {pick} {name}.", cut(typed, 80))
+                    format!("Typed \"{}\" into {label}.", cut(typed, 80))
                 } else {
-                    format!("Typed into {pick} {name}, which now holds \"{}\".", cut(&held, 100))
+                    format!("Typed into {label}, which now holds \"{}\".", cut(&held, 100))
                 }
             }
             _ => {
@@ -740,7 +767,7 @@ impl Tools {
                     None if action == Action::Hover => act::hover(&browser, tab, at).await?,
                     None => {}
                 }
-                format!("{said} {pick} {name}.")
+                format!("{said} {label}.")
             }
         };
         if found_again {
@@ -785,6 +812,48 @@ impl Tools {
         }
         let seen = ((after.y + after.h) / after.full.max(1.0) * 100.0).min(100.0);
         Ok(format!("Scrolled {way}. The window now ends {seen:.0}% of the way down the page."))
+    }
+
+    /// What a step points at, as the page is now.
+    async fn resolve(&self, tab: i64, target: &Target) -> Result<Found> {
+        match target {
+            Target::Pick(pick) => {
+                let offered = self.session.offered(tab, *pick)?;
+                Ok(Found { key: offered.key, role: offered.role, name: offered.name, pick: Some(*pick) })
+            }
+            Target::Locator(locator) => self.locate(tab, locator).await,
+        }
+    }
+
+    /// The one thing on the page, as it is now, that a locator names.
+    async fn locate(&self, tab: i64, locator: &Locator) -> Result<Found> {
+        let page = self.page(tab).await?;
+        locator.clone().checked()?.find(&page, self.session.numbers(tab)).map_err(anyhow::Error::msg)
+    }
+
+    /// Scrolls the area around a thing by the rows or screens asked for.
+    async fn scroll_within(&mut self, tab: i64, target: &Target, words: &str) -> Result<String> {
+        let way = Way::parse(words)?;
+        let found = self.resolve(tab, target).await?;
+        let label = found.label();
+        let element = Element::find(&self.browser, tab, &found.key)
+            .await
+            .map_err(|_| anyhow::anyhow!("{label} is no longer on the page. Call menu for a new one."))?;
+        let was = element.scrolled().await?;
+        if was.why.is_some() {
+            let window: bool =
+                self.browser.eval(tab, "document.scrollingElement.scrollHeight > innerHeight + 1").await?;
+            let said = format!("{label} sits in nothing that scrolls on its own");
+            return match window {
+                true => Ok(format!("{said}. Leave out the pick or locator to scroll the page.")),
+                false => bail!("{said}, and the page does not scroll either."),
+            };
+        }
+        element.scroll(way).await?;
+        // A list that draws only what is in view needs a moment to draw what scrolled in.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let now = element.scrolled().await?;
+        Ok(way.describe(&was, &now))
     }
 
     /// Finds what a menu number stands for. If the page has redrawn itself with
@@ -1170,10 +1239,15 @@ pub fn list() -> Value {
 fn descriptions() -> Value {
     let goal = "What you want to get done, in a sentence. It decides the menu.";
     let changed = "Only if it changed.";
+    let locator = json!({
+        "type": "object",
+        "description": "Instead of pick: {\"role\", \"name\"} (either or both) or {\"text\"}. Exact name first, else one unique part of a name, field or row. Found on the page as it is now.",
+    });
     let step = json!({
         "type": "object",
         "properties": {
             "pick": { "type": "integer", "description": "Menu number." },
+            "locator": locator,
             "do": {
                 "type": "string",
                 "enum": ["click", "type", "select", "press", "hover", "scroll", "double_click", "right_click", "dialog", "wait"],
@@ -1181,7 +1255,7 @@ fn descriptions() -> Value {
             },
             "text": {
                 "type": "string",
-                "description": "type: the text. select: the option. press: a key (Enter, Control+A). scroll: down, up, top or bottom. dialog: accept or dismiss. wait: milliseconds.",
+                "description": "type: the text. select: the option. press: a key (Enter, Control+A). scroll: down, up, top, bottom, or down/up N rows or N screens. dialog: accept or dismiss. wait: milliseconds.",
             },
         },
     });
@@ -1213,7 +1287,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "act",
-            "description": "Use menu items by number. Several steps in one call, so a form takes one: [{\"pick\":3,\"text\":\"Ada\"},{\"pick\":7}]. Says what changed, with a new menu if much did.",
+            "description": "Use menu items by number or locator. Several steps in one call, so a form takes one: [{\"pick\":3,\"text\":\"Ada\"},{\"pick\":7}]. Says what changed, with a new menu if much did.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1243,6 +1317,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "question": { "type": "string" },
                     "pick": { "type": "integer", "description": "Only this menu entry, close up." },
+                    "locator": { "type": "object", "description": "Instead of pick: a locator, as in act." },
                     "full_page": { "type": "boolean" },
                 },
             },
