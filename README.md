@@ -263,6 +263,9 @@ cargo test                                                    # no browser neede
 PAGEBOY_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real one
 ```
 
+The extension's icon is drawn in `extension/icon.svg`. `tools/render-icons.sh "/path/to/Google Chrome for Testing"`
+renders its four PNGs with the same browser and ImageMagick 7 (`magick`), after a change to the drawing.
+
 The second needs Chrome for Testing or Chromium, since ordinary Chrome no longer loads extensions from the command line.
 `npx @puppeteer/browsers install chrome@stable` gets one. The models in those tests are stand-ins that follow fixed
 rules, and `search` in them asks a page of Pageboy's own, never Google.
