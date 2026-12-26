@@ -32,14 +32,14 @@ pub struct Found {
     /// The start of the page's text, which names what a page without a reply shows.
     shown: String,
     links: Vec<Link>,
+    /// The sites named by the citation chips in the answer.
+    labels: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct Link {
     title: String,
     url: String,
-    /// A line in the list of sources, against a chip in the reply itself.
-    named: bool,
 }
 
 /// What a page that holds no answer shows.
@@ -75,10 +75,11 @@ impl Found {
             bail!("{why}");
         }
         let text = self.text.chars().filter(|c| *c != '\u{2060}').collect::<String>();
-        // The reply's heading says what was asked, which the agent knows.
-        let text = match (text.starts_with("AI Mode reply"), text.find('\n')) {
-            (true, Some(at)) => &text[at..],
-            _ => text.as_str(),
+        // Up to the reply's heading, the page repeats the question and names the conversation.
+        let text = text.trim_start();
+        let text = match text.lines().take(5).position(|line| line.starts_with("AI Mode reply")) {
+            Some(line) => text.lines().skip(line + 1).collect::<Vec<_>>().join("\n"),
+            None => text.to_owned(),
         };
         let text = text.trim();
         if text.is_empty() {
@@ -88,11 +89,23 @@ impl Found {
                 first_line(&shown)
             );
         }
+        // A citation chip shows its site's name on a line of its own, and how many more sources it stands for.
+        let names: Vec<&str> = self.labels.iter().map(String::as_str).collect();
+        let text = text
+            .lines()
+            .filter(|line| {
+                let line = line.trim();
+                !(line.chars().count() <= 60
+                    && (names.contains(&line)
+                        || line.strip_prefix('+').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let sources = self.sources();
         let list = if sources.is_empty() { String::new() } else { format!("\n\nSources:\n{}", sources.join("\n")) };
         // Room for the footer, whose number of characters varies a little.
         let size = crate::tools::PIECE.saturating_sub(list.chars().count() + 100);
-        let (text, footer) = match room(text, size) {
+        let (text, footer) = match room(&text, size) {
             (text, 0) => (text.to_owned(), String::new()),
             (text, more) => (
                 text.to_owned(),
@@ -102,21 +115,19 @@ impl Found {
         Ok(format!("{text}{footer}{list}"))
     }
 
-    /// Up to ten sources as `title: address`, the list's own lines first and each address once.
+    /// Up to ten sources as `title: address`, each address once.
     fn sources(&self) -> Vec<String> {
-        let mut out: Vec<String> = vec![];
         let mut seen: Vec<&str> = vec![];
-        for named in [true, false] {
-            for link in self.links.iter().filter(|l| l.named == named && !l.title.is_empty()) {
-                if !seen.contains(&link.url.as_str()) {
-                    seen.push(&link.url);
-                    let title = link.title.lines().next().unwrap_or("").trim();
-                    out.push(format!("{title}: {}", link.url));
-                }
+        let mut lines = vec![];
+        for link in self.links.iter().filter(|l| !l.title.is_empty()) {
+            if seen.contains(&link.url.as_str()) {
+                continue;
             }
+            seen.push(&link.url);
+            lines.push(format!("{}: {}", link.title.lines().next().unwrap_or("").trim(), link.url));
         }
-        out.truncate(10);
-        out
+        lines.truncate(10);
+        lines
     }
 }
 
@@ -143,7 +154,8 @@ mod tests {
     use crate::search::Found;
 
     fn page(text: &str, shown: &str, links: serde_json::Value) -> Found {
-        serde_json::from_value(serde_json::json!({ "text": text, "shown": shown, "links": links })).unwrap()
+        serde_json::from_value(serde_json::json!({ "text": text, "shown": shown, "links": links, "labels": [] }))
+            .unwrap()
     }
 
     #[test]
@@ -161,33 +173,32 @@ mod tests {
     }
 
     #[test]
-    fn the_sources_come_from_the_list_first_and_each_address_once() {
-        let link =
-            |title: &str, url: &str, named: bool| serde_json::json!({ "title": title, "url": url, "named": named });
+    fn the_sources_are_listed_once_each_and_ten_at_most() {
+        let link = |title: &str, url: &str| serde_json::json!({ "title": title, "url": url });
         let found = page(
             "Answer.",
             "AI Mode",
             serde_json::json!([
-                link("Tokio.rs", "https://www.google.com/goto?url=a", false),
-                link("Tutorial | Tokio", "https://www.google.com/goto?url=a", true),
-                link("Tokio.rs", "https://www.google.com/goto?url=b", false),
-                link("Second source", "https://www.google.com/goto?url=c", true),
-                link("", "https://www.google.com/goto?url=d", true),
+                link("Tokio.rs", "https://www.google.com/goto?url=a"),
+                link("Tutorial | Tokio", "https://www.google.com/goto?url=b"),
+                link("Second\nsource", "https://www.google.com/goto?url=c"),
+                link("Tokio.rs", "https://www.google.com/goto?url=a"),
+                link("", "https://www.google.com/goto?url=d"),
             ]),
         );
         assert_eq!(
             found.answer("https://www.google.com/search?udm=50&q=x").unwrap(),
-            "Answer.\n\nSources:\nTutorial | Tokio: https://www.google.com/goto?url=a\nSecond source: \
-             https://www.google.com/goto?url=c\nTokio.rs: https://www.google.com/goto?url=b"
+            "Answer.\n\nSources:\nTokio.rs: https://www.google.com/goto?url=a\nTutorial | Tokio: \
+             https://www.google.com/goto?url=b\nSecond: https://www.google.com/goto?url=c"
         );
-        // A reply with no link has no list.
+        // A reply with no source has no list.
         assert_eq!(
             page("Answer.", "", serde_json::json!([])).answer("https://www.google.com/search?udm=50&q=x").unwrap(),
             "Answer."
         );
         // Ten at most, and the first ten.
         let many = serde_json::Value::Array(
-            (0..14).map(|n| link(&format!("S{n}"), &format!("https://www.google.com/goto?url={n}"), true)).collect(),
+            (0..14).map(|n| link(&format!("S{n}"), &format!("https://www.google.com/goto?url={n}"))).collect(),
         );
         let answer = page("Answer.", "", many).answer("https://www.google.com/search?udm=50&q=x").unwrap();
         assert_eq!(answer.matches("https://").count(), 10);
@@ -196,12 +207,37 @@ mod tests {
 
     #[test]
     fn a_reply_is_the_answer_without_its_heading() {
-        let found = page("AI Mode reply for Rust\n\nFirst\u{2060} line.\nSecond line.\n", "", serde_json::json!([]));
+        let found = page(
+            "AI Mode conversation: Rust\nRust\nAI Mode reply for Rust\n\nFirst\u{2060} line.\nSecond line.\n",
+            "",
+            serde_json::json!([]),
+        );
         assert_eq!(found.answer("https://www.google.com/search?udm=50&q=x").unwrap(), "First line.\nSecond line.");
         // A reply that does not start with that heading is kept whole.
         assert_eq!(
             page("Plain reply", "", serde_json::json!([])).answer("https://www.google.com/search?udm=50&q=x").unwrap(),
             "Plain reply"
+        );
+    }
+
+    #[test]
+    fn a_chips_own_lines_are_dropped() {
+        let mut found = page(
+            "The capital of Australia is Canberra.\nAustralia\n+1\nCanberra\n+12\nNext step.\n",
+            "",
+            serde_json::json!([]),
+        );
+        found.labels = vec!["Australia".into(), "Canberra".into()];
+        // The site's name goes only where it stands alone on a line, with the count that follows a chip.
+        assert_eq!(
+            found.answer("https://www.google.com/search?udm=50&q=x").unwrap(),
+            "The capital of Australia is Canberra.\nNext step."
+        );
+        // Without the labels, the count alone is dropped and nothing else is.
+        found.labels = vec![];
+        assert_eq!(
+            found.answer("https://www.google.com/search?udm=50&q=x").unwrap(),
+            "The capital of Australia is Canberra.\nAustralia\nCanberra\nNext step."
         );
     }
 

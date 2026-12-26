@@ -475,18 +475,23 @@ fn search() {
     let source = |title: &str, id: char| format!("{title}: http://127.0.0.1:{}/goto?url={id}", world.port);
     assert_has!(
         answer,
-        "Tokio is the standard runtime for Rust. It gives an executor and a driver for I/O.",
+        "Tokio is the standard runtime for Rust.",
+        "It gives an executor and a driver for I/O.",
         "Start with cargo add tokio.",
         "The main macro sets it up.",
         &format!(
-            "\n\nSources:\n{}\n{}\n{}\n{}",
-            source("Tutorial | Tokio", 'b'),
-            source("A gentle introduction to Tokio", 'e'),
-            source("The Rust book", 'c'),
-            source("Rustify", 'd')
+            "\n\nSources:\n{}\n{}\n{}\n{}\n{}",
+            source("Tutorial | Tokio - An asynchronous Rust runtime", 'b'),
+            source("Rustify", 'd'),
+            source("A gentle introduction to Tokio - Rust", 'e'),
+            source("A guide with no title.", 'f'),
+            source("The Rust programming language", 'c')
         )
     );
-    assert!(!answer.contains("An asynchronous runtime") && !answer.contains("Copy code"), "{answer}");
+    assert!(answer.contains("Tokio is the standard runtime"), "a term of the sentence was lost: {answer}");
+    for leftover in ["An asynchronous runtime for", "Show all", "Copy code", "\nTokio.rs\n", "\n+1\n"] {
+        assert!(!answer.contains(leftover), "{leftover} is left in:\n{answer}");
+    }
     assert!(!answer.contains("AI Mode reply") && !answer.contains("Ask the user"), "{answer}");
     // A tab of its own, as no tab was named, and the query arrived as it was written.
     assert_eq!(agent.call("js", json!({ "code": "document.title" })), "AI Mode - rust & tokio: 教學");
