@@ -98,9 +98,10 @@ driven. **Cancel** on that bar also takes the tab back.
 | `tabs` | Lists the shared tabs, and switches to or closes one |
 | `js` | Runs JavaScript in the page, as the user, and returns its value as text |
 | `download` | Saves a file the page fetches with its login, in `~/Downloads/Pageboy/` |
+| `upload` | Puts files from this Mac on a page's file field, as if picked by hand |
 | `search` | Asks Google's AI mode, and returns the answer with up to ten sources |
 
-The ten descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
+The eleven descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
 
 ### Working in several tabs
 
@@ -112,7 +113,7 @@ agent → tabs
         1740189 "Order 42" https://shop.example/orders/42
 ```
 
-- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js`, `download` and `search` take a `tab` id, as text or a number. The call works in
+- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js`, `download`, `upload` and `search` take a `tab` id, as text or a number. The call works in
   that tab, which is then the current one: a call that leaves `tab` out uses the current tab, so one call with `tab` is
   enough to move over, as `switch_to` is.
 - A tab that isn't shared is refused, and the answer lists the ids that are. With several tabs shared, none current and
@@ -192,6 +193,26 @@ Scrolled down 3 rows in ul#orders: 120 px down (3 rows at 40 px). In view: "Orde
 answer says how far the area moved and what is in view now. Without a number or a locator, the window scrolls as
 before.
 
+### Uploading files
+
+`upload` puts files from this Mac on a page's file field, as if you had picked them in the file dialog:
+
+```
+agent → upload  {"files": ["/Users/me/Documents/cv.pdf"], "pick": 4}
+      ← Attached cv.pdf (48.2 KB) to file field label "Curriculum vitae".
+```
+
+- `files` holds full paths on this Mac. A path that starts with `~/` means the home folder. A path that is not full,
+  is not there, is a folder or can't be read is refused, and nothing reaches the page.
+- `pick` is the menu number of the file field. When the field isn't drawn, as most pages draw their own button
+  instead, its label is on the menu and stands for it. A locator works too, with the role `file field` and its name.
+- A file field that takes several files takes them all. One that takes a single file is given one, or refused when more
+  are named.
+- When a pick or a locator names something else, as a button in the same form, Pageboy uses the one file field of that
+  form, or of the nearest thing above it. If several could be meant, it refuses and lists them, and never chooses.
+- The answer names each file and its size, and the field it went to. What the page does with the files is up to the
+  page.
+
 ### Reading a large page or a JSON page
 
 Without a question, `read` returns the page's text 12,000 characters at a time, and each answer ends with where to read
@@ -227,6 +248,10 @@ read  {"path": "", "max_chars": 50000}              the whole document
 - **Downloads use the tab's login.** `download` has the page fetch the file, so cookies go with it and nothing is
   sent anywhere else. Files land in `~/Downloads/Pageboy/`, readable by you only, and never replace one that is
   there. A file over the limit in `[download]` is refused, 200 MB by default.
+- **Uploads give a page your files.** `upload` hands Chrome the paths your agent names, and Chrome gives the page their
+  full contents, exactly as if you had picked them. Pageboy reads none of it and names no path in its answers, but
+  any file your user can read can be sent, so your agent's permission prompts are the check on it. Nothing is set up in
+  `config.toml` for it.
 - **A locator reads the page again.** Each step with a locator reads the page once more, and that text stays in Pageboy:
   nothing more goes to a model. It only finds what is on the page at that moment, so a row a long list has not drawn
   yet cannot be found. Scroll first.
@@ -246,7 +271,7 @@ read  {"path": "", "max_chars": 50000}              the whole document
 
 ## Limits of this version
 
-- No file uploads, no dragging, and no reading of the console or network.
+- No dragging, and no reading of the console or network.
 - `download` gets a file only as the page itself could: a server that lets the page show a file but not read it
   across sites (CORS) refuses, and Pageboy says so. One download may take at most 30 seconds per step.
 - Chrome's own pages, the Web Store and local files are off limits.
