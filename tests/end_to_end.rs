@@ -204,7 +204,12 @@ impl World {
             .args(["--disable-background-networking", "--disable-component-update", "--window-size=1200,900"])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg(format!("--load-extension={}/extension", env!("CARGO_MANIFEST_DIR")))
-            .args(std::env::var("CARTE_TEST_CHROME_ARGS").unwrap_or_default().split_whitespace())
+            // No window unless `CARTE_TEST_CHROME_ARGS=--headed` asks for one, as someone may be using this computer.
+            .args(match std::env::var("CARTE_TEST_CHROME_ARGS").as_deref() {
+                Ok("--headed") => vec![],
+                Ok(args) => args.split_whitespace().map(str::to_owned).collect(),
+                Err(_) => vec!["--headless=new".to_owned()],
+            })
             .arg("about:blank")
             .env("CARTE_HOME", &home)
             .stdout(Stdio::null())
