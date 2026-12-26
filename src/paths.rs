@@ -7,35 +7,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
-static OLD_FOLDER_SAID: std::sync::Once = std::sync::Once::new();
-
-/// `~/.pageboy`, or `$PAGEBOY_HOME`. Until `~/.pageboy` exists, a `~/.carte`
-/// (where Carte, the old name, kept things) is read instead and left as it is.
+/// `~/.pageboy`, or `$PAGEBOY_HOME`. Until `~/.pageboy` is a folder, a `~/.carte`
+/// (where Carte, the old name, kept things) is used instead. Nothing in it is
+/// moved, copied or deleted; only its `run` folder is written to, as before.
+/// Chosen once for each run of the program.
 pub fn home() -> Result<PathBuf> {
+    static CHOSEN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    // An error (no `HOME`) is not kept, so that it reads the same each time.
+    if let Some(dir) = CHOSEN.get_or_init(|| choose().ok()) {
+        return Ok(dir.clone());
+    }
+    choose()
+}
+
+fn choose() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("PAGEBOY_HOME") {
         return Ok(dir.into());
     }
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-    let (dir, old) = folder(&home, |path| path.exists());
+    let (dir, old) = folder(&home, |path| path.is_dir());
     if let Some(old) = old {
-        // Said once for this process, as `home` is asked for several times in a run.
-        OLD_FOLDER_SAID.call_once(|| {
-            eprintln!(
-                "pageboy: reading {}, the old Carte folder, as {} does not exist yet",
-                old.display(),
-                dir.display()
-            );
-        });
+        eprintln!("pageboy: reading {}, the old Carte folder, as {} does not exist yet", old.display(), dir.display());
     }
     Ok(dir)
 }
 
 /// The new folder, or the old one while only that exists. The second item
 /// names the old one when it was chosen.
-fn folder(home: &Path, exists: impl Fn(&Path) -> bool) -> (PathBuf, Option<PathBuf>) {
+fn folder(home: &Path, is_folder: impl Fn(&Path) -> bool) -> (PathBuf, Option<PathBuf>) {
     let new = home.join(".pageboy");
     let old = home.join(".carte");
-    match (exists(&new), exists(&old)) {
+    match (is_folder(&new), is_folder(&old)) {
         (false, true) => (old.clone(), Some(old)),
         _ => (new, None),
     }
