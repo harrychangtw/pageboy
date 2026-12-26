@@ -168,6 +168,17 @@ fn stand_in(request: &Value) -> (&'static str, String) {
 
 const REPORT: &[u8] = b"Quarterly report, only for a tab that is signed in.\n";
 
+/// The end of the browser's error output, to say why it never started the native program.
+fn tail(text: &str) -> String {
+    const LINES: usize = 20;
+    const CHARS: usize = 4000;
+    let lines: Vec<&str> = text.lines().collect();
+    let last = lines[lines.len().saturating_sub(LINES)..].join("\n");
+    let chars: Vec<char> = last.chars().collect();
+    let end: String = chars[chars.len().saturating_sub(CHARS)..].iter().collect();
+    if end.trim().is_empty() { "(the browser wrote nothing to its error output)".to_owned() } else { end }
+}
+
 // ---- the browser and the agent's end ---------------------------------------
 
 struct World {
@@ -198,6 +209,8 @@ impl World {
             .status();
         assert!(installed.unwrap().success());
 
+        let log_path = home.join("chrome.log");
+        let log = fs::File::create(&log_path).unwrap();
         let mut command = Command::new(chrome);
         command
             .args(["--no-first-run", "--no-default-browser-check", "--no-proxy-server"])
@@ -217,16 +230,32 @@ impl World {
             .arg("about:blank")
             .env("PAGEBOY_HOME", &home)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(log))
             .process_group(0);
-        let chrome = command.spawn().unwrap();
-        let world = World { home, chrome, port };
+        let mut chrome = command.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fs::read_dir(world.home.join("run")).map_or(0, |d| d.count()) == 0 {
-            assert!(Instant::now() < deadline, "the extension never started the native program");
+        loop {
+            if fs::read_dir(home.join("run")).map_or(0, |d| d.count()) > 0 {
+                break;
+            }
+            if let Some(status) = chrome.try_wait().unwrap() {
+                let log = fs::read_to_string(&log_path).unwrap_or_default();
+                let _ = fs::remove_dir_all(&home);
+                panic!(
+                    "the browser stopped before the extension started the native program ({status}); error output:\n{}",
+                    tail(&log)
+                );
+            }
+            if Instant::now() >= deadline {
+                let _ = Command::new("kill").args(["-TERM", "--", &format!("-{}", chrome.id())]).status();
+                let _ = chrome.wait();
+                let log = fs::read_to_string(&log_path).unwrap_or_default();
+                let _ = fs::remove_dir_all(&home);
+                panic!("the extension never started the native program; error output:\n{}", tail(&log));
+            }
             thread::sleep(Duration::from_millis(50));
         }
-        world
+        World { home, chrome, port }
     }
 
     fn agent(&self) -> Agent {
