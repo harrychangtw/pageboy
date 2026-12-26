@@ -1,6 +1,6 @@
 #!/bin/sh
-# Renders the icon SVGs to the four PNG sizes the manifest names: extension/icon-16.svg and
-# icon-32.svg for the small sizes, extension/icon.svg for 48 and 128.
+# Renders the icon SVGs to the four PNG sizes the manifest names, each size from its own drawing in
+# extension/: icon-16.svg, icon-32.svg, icon-48.svg and icon-128.svg.
 # Needs headless Chrome for Testing and ImageMagick 7 (`magick`).
 # Usage: tools/render-icons.sh "/path/to/Google Chrome for Testing"
 set -eu
@@ -20,12 +20,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # A path goes into a file:// URL with its spaces and other special characters encoded.
 url() { python3 -c 'import sys, urllib.parse; print("file://" + urllib.parse.quote(sys.argv[1]))' "$1"; }
-# A missing drawing would render as an empty picture, so the three are checked first.
-for svg in "$root/extension/icon-16.svg" "$root/extension/icon-32.svg" "$root/extension/icon.svg"; do
+# A missing drawing would render as an empty picture, so the four are checked before any is rendered.
+for size in 16 32 48 128; do
+  svg=$root/extension/icon-$size.svg
   test -f "$svg" || { echo "$0: no such file: $svg" >&2; exit 1; }
 done
 for size in 16 32 48 128; do
-  case $size in 16|32) svg=$root/extension/icon-$size.svg ;; *) svg=$root/extension/icon.svg ;; esac
+  svg=$root/extension/icon-$size.svg
   cat > "$work/page$size.html" <<HTML
 <!doctype html><body style="margin:0;background:transparent"><img src="$(url "$svg")" width="$size" height="$size" style="display:block">
 HTML
