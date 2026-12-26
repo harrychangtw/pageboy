@@ -1428,7 +1428,7 @@ fn descriptions() -> Value {
     let changed = "Only if it changed.";
     let locator = json!({
         "type": "object",
-        "description": "Instead of pick: {\"role\", \"name\"} (either or both) or {\"text\"}. Found on the page as it is now.",
+        "description": "Instead of pick: {\"role\", \"name\"} (either or both) or {\"text\"}. Exact name first, else one unique part. Found on the page as it is now.",
     });
     let step = json!({
         "type": "object",
@@ -1455,7 +1455,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "url": { "type": "string" },
                     "goal": { "type": "string", "description": goal },
-                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current one instead. Left out: the tab given as tab, else a new tab. Not for back, forward or reload." },
+                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current tab instead. Left out: tab if given, else a new tab. Not for back, forward or reload." },
                     "tab": { "type": "integer", "description": "A tab id from tabs: the address is loaded into it, and it is then the current tab." },
                 },
                 "required": ["url", "goal"],
@@ -1463,7 +1463,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "menu",
-            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for.",
+            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for to read the page again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1519,7 +1519,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "motion",
-            "description": "Check an animation without seeing it: do a step and get a report of what moved, how far, how long, the easing and dropped frames.",
+            "description": "Do a step and get a report of what moved, how far, how long, the easing and dropped frames.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1550,7 +1550,7 @@ fn descriptions() -> Value {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string", "description": "An expression. Promises are awaited." },
-                    "max_chars": { "type": "integer", "description": "The most to return, up to 20000." },
+                    "max_chars": { "type": "integer", "description": "The most to return, up to 20000; 4,000 by default." },
                     "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
                 "required": ["code"],
@@ -1558,7 +1558,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "download",
-            "description": "Save a file to Downloads/Carte, fetched by the page so its login goes with it. Says where it was saved.",
+            "description": "Save a file to Downloads/Carte, fetched by the page so its login goes with it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

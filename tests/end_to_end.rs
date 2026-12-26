@@ -753,8 +753,8 @@ fn scripts_and_downloads() {
     let away = agent.fails("download", json!({ "url": "/files/away" }));
     assert!(away.contains("could not fetch") || away.contains("sent the fetch on to http://localhost"), "{away}");
     // js and download take a tab, as the other tools do, and a tab that is not shared is refused.
-    assert_eq!(agent.call("js", json!({ "code": "document.title" })), "Mug Shop");
     assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": a })), "Mug Shop");
+    assert_eq!(agent.call("js", json!({ "code": "document.title" })), "Mug Shop");
     assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": b })), "Delivery");
     assert_has!(agent.fails("js", json!({ "code": "1", "tab": a + 1000 })), "isn't shared with you");
     assert_has!(agent.fails("js", json!({ "code": "1", "tab": "seven" })), "\"seven\" is not a tab id");
