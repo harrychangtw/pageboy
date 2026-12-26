@@ -161,6 +161,7 @@ pub struct Download {
 }
 
 /// Models often send numbers as text.
+/// Reads `max_chars`.
 fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     let Some(text) = Option::<Value>::deserialize(d)? else {
         return Ok(None);
@@ -204,19 +205,19 @@ impl Counted {
 }
 
 fn whole<'de, D: serde::Deserializer<'de>>(kind: Counted, d: D) -> Result<Option<u32>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Loose {
-        Number(u32),
-        Text(String),
-    }
-    match Option::<Loose>::deserialize(d)? {
-        None => Ok(None),
-        Some(Loose::Number(n)) => Ok(Some(n)),
-        Some(Loose::Text(t)) => {
-            t.trim().parse().map(Some).map_err(|_| serde::de::Error::custom(kind.not_one(t.trim())))
-        }
-    }
+    let Some(value) = Option::<Value>::deserialize(d)? else {
+        return Ok(None);
+    };
+    let read = match &value {
+        Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+        Value::String(s) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    };
+    let shown = match &value {
+        Value::String(s) => s.trim().to_owned(),
+        other => other.to_string(),
+    };
+    read.map(Some).ok_or_else(|| serde::de::Error::custom(kind.not_one(&shown)))
 }
 
 pub struct Tools {
@@ -1740,6 +1741,16 @@ mod tests {
         let cjk = shortened(&"中".repeat(5000));
         assert!(cjk.starts_with(&"中".repeat(2000)), "{cjk}");
         assert!(cjk.ends_with("(Shortened: the answer was 5000 characters.)"));
+    }
+
+    #[test]
+    fn a_tab_id_that_is_not_a_whole_number_says_so() {
+        let not_a_tab = |args: Value| serde_json::from_value::<Tabs>(args).err().unwrap().to_string();
+        assert_eq!(not_a_tab(json!({ "tab": -1 })), "\"-1\" is not a tab id: give a number from tabs");
+        assert_eq!(not_a_tab(json!({ "tab": 1.5 })), "\"1.5\" is not a tab id: give a number from tabs");
+        assert_eq!(not_a_tab(json!({ "tab": true })), "\"true\" is not a tab id: give a number from tabs");
+        let not_a_number = |args: Value| serde_json::from_value::<Step>(args).err().unwrap().to_string();
+        assert_eq!(not_a_number(json!({ "pick": -1 })), "\"-1\" is not a number from the menu");
     }
 
     #[test]

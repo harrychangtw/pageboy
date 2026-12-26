@@ -762,7 +762,7 @@ fn scripts_and_downloads() {
         agent.fails("download", json!({ "url": "/files/report.txt", "tab": a + 1000 })),
         "isn't shared with you"
     );
-    let saved = agent.call("download", json!({ "url": "/files/report.txt", "tab": a }));
+    let saved = agent.call("download", json!({ "url": "/files/report.txt", "tab": b }));
     let saved = saved.strip_prefix("Saved ").unwrap().split(" (").next().unwrap().to_owned();
     assert!(saved.ends_with("/out/Report.txt"), "{saved}");
     assert_eq!(fs::read(&saved).unwrap(), REPORT);
