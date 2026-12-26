@@ -34,22 +34,32 @@ Claude Code ──MCP──▶ pageboy ──socket──▶ pageboy (started by
 
 ## Set up
 
-You need Rust 1.88 or later ([rustup.rs](https://rustup.rs)) and Chrome 125 or later. macOS and Linux work; Windows isn't
-supported.
+You need Rust (the current stable version, which [rustup.rs](https://rustup.rs) installs and the tests run on)
+and Chrome 125 or later. macOS and Linux work; Windows isn't supported.
 
-1. Build it and tell Chrome about it, from this folder:
+1. Get the code and go into its folder:
 
    ```sh
-   cargo install --path .
+   git clone https://github.com/harrychangtw/pageboy.git
+   cd pageboy
+   ```
+
+   To download it without Git, use the **Code** button on GitHub and unpack the archive.
+
+2. Build it and tell Chrome about it, from this folder:
+
+   ```sh
+   cargo install --path . --force
    pageboy install
    ```
 
-   `cargo install` builds the program and copies it into `~/.cargo/bin`, which should be on your `PATH`. To build it
-   without installing it, run `cargo build --release` and use `target/release/pageboy` in the steps below.
+   `cargo install` builds the program and copies it into `~/.cargo/bin`, which should be on your `PATH`. `--force`
+   lets it replace a Pageboy that is already there, so run the same two commands again after `git pull` to update.
+   To build it without installing it, run `cargo build --release`; step 6 then needs `target/release/pageboy`.
 
-2. Open `chrome://extensions`, switch on **Developer mode**, press **Load unpacked** and choose the `extension` folder.
+3. Open `chrome://extensions`, switch on **Developer mode**, press **Load unpacked** and choose the `extension` folder.
 
-3. Set up your models. This works without them, only less well.
+4. Set up your models. This works without them, only less well.
 
    ```sh
    cp config.example.toml ~/.pageboy/config.toml   # then put in your address and model name
@@ -58,13 +68,15 @@ supported.
    Remove the `[vision]` part if you have no model that can see. Keys stay in environment variables, and the file names
    the variable.
 
-4. Check every link of the chain:
+5. Check every link of the chain:
 
    ```sh
    pageboy doctor
    ```
 
-5. Add it to Claude Code. `--env` passes your key along, so leave it out if your server needs none.
+6. Add it to Claude Code. `--env` passes your key along, so leave it out if your server needs none. Put the full
+   path of the program where `$(which pageboy)` stands: `which` prints it after step 2, and without
+   `cargo install` it is `target/release/pageboy` in this folder.
 
    ```sh
    claude mcp add pageboy --scope user --env PAGEBOY_READER_KEY="$PAGEBOY_READER_KEY" -- "$(which pageboy)" mcp
@@ -362,10 +374,10 @@ what an agent may point at to the page it was shown.
 
 ## Problems and ideas
 
-Open an issue at [github.com/harrychangtw/pageboy/issues](https://github.com/harrychangtw/pageboy/issues). For a problem, say which
-system and version of Chrome you have, what you asked for and what Pageboy answered. A web address that shows the
-problem helps, and so does a page of your own that shows it, which can then be served from a local address. Please don't post addresses or
-page text you want kept private.
+Open an issue at [github.com/harrychangtw/pageboy/issues](https://github.com/harrychangtw/pageboy/issues). For a problem,
+say which system and version of Chrome you have, what you asked for and what Pageboy answered. A web address that
+shows the problem helps, and so does a page of your own that shows it, served from a local address. Please don't post
+addresses or page text you want kept private.
 
 ## Licence
 
