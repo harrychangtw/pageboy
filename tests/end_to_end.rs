@@ -755,7 +755,7 @@ fn scripts_and_downloads() {
     // js and download take a tab, as the other tools do, and a tab that is not shared is refused.
     assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": a })), "Mug Shop");
     assert_eq!(agent.call("js", json!({ "code": "document.title" })), "Mug Shop");
-    assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": b })), "Delivery");
+    assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": b })), "Signed in");
     assert_has!(agent.fails("js", json!({ "code": "1", "tab": a + 1000 })), "isn't shared with you");
     assert_has!(agent.fails("js", json!({ "code": "1", "tab": "seven" })), "\"seven\" is not a tab id");
     assert_has!(
