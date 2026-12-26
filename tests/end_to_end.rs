@@ -507,6 +507,8 @@ fn explicit_tabs() {
     assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
     // A call that names a tab that isn't shared closes nothing.
     assert_has!(agent.fails("tabs", json!({ "close": e, "switch_to": a + 1000 })), "isn't shared with you");
+    assert_has!(agent.fails("tabs", json!({ "close": a + 1000 })), "Shared tabs: ");
+    assert_has!(agent.fails("tabs", json!({ "close": e, "switch_to": e })), "can't be the one worked in");
     assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
 
     // tabs with tab chooses as switch_to does, and back, forward and reload follow that tab.

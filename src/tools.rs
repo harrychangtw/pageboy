@@ -662,7 +662,11 @@ impl Tools {
         let mut tabs = self.browser.tabs().await?;
         let shared: Vec<i64> = tabs.iter().map(|t| t.tab).collect();
         let chosen = args.switch_to.or(args.tab).map(i64::from).map(|tab| pick(tab, &shared)).transpose()?;
-        if let Some(tab) = args.close.map(i64::from) {
+        let closed = args.close.map(i64::from).map(|tab| pick(tab, &shared)).transpose()?;
+        if chosen == closed && chosen.is_some() {
+            bail!("a tab that is closed can't be the one worked in. Give close apart from switch_to or tab.");
+        }
+        if let Some(tab) = closed {
             self.browser.close(tab).await?;
             self.session.forget(tab);
             self.current = self.current.filter(|c| *c != tab);
@@ -1360,8 +1364,8 @@ fn descriptions() -> Value {
                 "properties": {
                     "url": { "type": "string" },
                     "goal": { "type": "string", "description": goal },
-                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current one instead. Left out: the tab given as tab, else a new tab." },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current one instead. Left out: the tab given as tab, else a new tab. Not for back, forward or reload." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs: the address is loaded into it, and it is then the current tab." },
                 },
                 "required": ["url", "goal"],
             },
