@@ -237,8 +237,8 @@ impl Tools {
         // A tab that is shared is never written over by default.
         let shared = self.shared_tabs().await?;
         let named = args.tab.map(i64::from).map(|tab| pick(tab, &shared)).transpose()?;
-        let kept = named.or_else(|| self.current_if_open(&shared));
-        let tab = match reused(args.new_tab, kept) {
+        let current = self.current_if_open(&shared);
+        let tab = match reused(args.new_tab, named, current) {
             Some(tab) => tab,
             None => self.browser.open_tab().await?.tab,
         };
@@ -658,15 +658,18 @@ impl Tools {
         if args.switch_to.is_some() && args.tab.is_some() {
             bail!("give switch_to or tab, not both.");
         }
+        // Every argument is checked before anything is closed.
+        let mut tabs = self.browser.tabs().await?;
+        let shared: Vec<i64> = tabs.iter().map(|t| t.tab).collect();
+        let chosen = args.switch_to.or(args.tab).map(i64::from).map(|tab| pick(tab, &shared)).transpose()?;
         if let Some(tab) = args.close.map(i64::from) {
             self.browser.close(tab).await?;
             self.session.forget(tab);
             self.current = self.current.filter(|c| *c != tab);
+            tabs.retain(|t| t.tab != tab);
         }
-        let tabs = self.browser.tabs().await?;
-        if let Some(tab) = args.switch_to.or(args.tab).map(i64::from) {
-            let shared: Vec<i64> = tabs.iter().map(|t| t.tab).collect();
-            self.browser.show(pick(tab, &shared)?).await?;
+        if let Some(tab) = chosen {
+            self.browser.show(tab).await?;
             self.current = Some(tab);
         }
         if tabs.is_empty() {
@@ -1064,10 +1067,15 @@ fn pick(tab: i64, shared: &[i64]) -> Result<i64> {
     bail!("Tab {tab} isn't shared with you. Shared tabs: {listed}.")
 }
 
-/// The tab `open` loads into, if one that is already shared. Left out, it is
-/// a new tab whenever any is shared, so no page of the user's is written over.
-fn reused(new_tab: Option<bool>, kept: Option<i64>) -> Option<i64> {
-    (new_tab == Some(false)).then_some(kept).flatten()
+/// The tab `open` loads into, if one that is already shared. One that is
+/// named is used unless a new tab is asked for; otherwise a new tab whenever
+/// any is shared, so no page of the user's is written over.
+fn reused(new_tab: Option<bool>, named: Option<i64>, current: Option<i64>) -> Option<i64> {
+    match new_tab {
+        Some(true) => None,
+        Some(false) => named.or(current),
+        None => named,
+    }
 }
 
 /// A `Runtime.evaluate` that waits for what the script returns.
@@ -1352,7 +1360,8 @@ fn descriptions() -> Value {
                 "properties": {
                     "url": { "type": "string" },
                     "goal": { "type": "string", "description": goal },
-                    "new_tab": { "type": "boolean", "description": "Default: a new tab unless no tab is shared. false: the current one instead." },
+                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current one instead. Left out: the tab given as tab, else a new tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
                 "required": ["url", "goal"],
             },
@@ -1504,15 +1513,20 @@ mod tests {
     }
 
     #[test]
-    fn open_keeps_a_tab_only_when_asked_to() {
-        // A new tab unless new_tab is false and there is one to keep.
-        for new_tab in [None, Some(true)] {
-            assert_eq!(reused(new_tab, Some(7)), None);
-            assert_eq!(reused(new_tab, None), None);
-        }
-        assert_eq!(reused(Some(false), Some(7)), Some(7));
-        // Nothing shared, so nothing to keep: a new tab either way.
-        assert_eq!(reused(Some(false), None), None);
+    fn open_loads_into_a_named_tab_unless_a_new_one_is_asked_for() {
+        let (named, current) = (Some(7), Some(9));
+        // A tab that is named is used when new_tab is left out.
+        assert_eq!(reused(None, named, current), Some(7));
+        assert_eq!(reused(None, named, None), Some(7));
+        // false keeps the named tab, else the current one.
+        assert_eq!(reused(Some(false), named, current), Some(7));
+        assert_eq!(reused(Some(false), None, current), Some(9));
+        // true is always a new tab.
+        assert_eq!(reused(Some(true), named, current), None);
+        // With none named and none current, a new tab.
+        assert_eq!(reused(None, None, current), None);
+        assert_eq!(reused(None, None, None), None);
+        assert_eq!(reused(Some(false), None, None), None);
     }
 
     #[test]

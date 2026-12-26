@@ -485,29 +485,35 @@ fn explicit_tabs() {
     assert_has!(other.call("read", json!({ "tab": b })), "Delivery");
     assert_has!(other.call("read", json!({})), "Delivery");
 
-    // new_tab false keeps the tab: the one named, else the current one.
+    // A named tab is loaded into, with new_tab false or left out; true opens a new tab anyway.
     let c = tab_of(
         &agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order", "tab": b, "new_tab": false })),
     );
     assert_eq!(c, b);
-    assert_has!(agent.call("read", json!({})), "Mug Shop");
-    let d = tab_of(&agent.call("open", json!({ "url": world.url("form.html"), "goal": "order", "new_tab": false })));
-    assert_eq!(d, b);
-    assert_eq!(agent.call("tabs", json!({})).lines().count(), 2);
-    // Named and new: the new tab, and no other, is written to, and it is current from then on.
-    let e = tab_of(&agent.call("open", json!({ "url": world.url("form.html"), "goal": "order", "tab": a })));
-    assert!([a, b].iter().all(|t| *t != e));
+    assert_eq!(tab_of(&agent.call("open", json!({ "url": world.url("form.html"), "goal": "order", "tab": a }))), a);
+    assert_has!(agent.call("read", json!({ "tab": a })), "Delivery");
     assert_has!(agent.call("read", json!({})), "Delivery");
-    assert_has!(agent.call("read", json!({ "tab": a })), "Mug Shop");
-    let f = tab_of(&agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order", "new_tab": true })));
+    // With no tab named, false keeps the current one, and a new tab is opened otherwise.
+    assert_eq!(
+        tab_of(&agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order", "new_tab": false }))),
+        a
+    );
+    let e = tab_of(&agent.call("open", json!({ "url": world.url("form.html"), "goal": "order" })));
+    let f = tab_of(
+        &agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order", "tab": a, "new_tab": true })),
+    );
     assert!([a, b, e].iter().all(|t| *t != f));
+    assert!([a, b].iter().all(|t| *t != e));
+    assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
+    // A call that names a tab that isn't shared closes nothing.
+    assert_has!(agent.fails("tabs", json!({ "close": e, "switch_to": a + 1000 })), "isn't shared with you");
     assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
 
     // tabs with tab chooses as switch_to does, and back, forward and reload follow that tab.
     assert_has!(agent.call("tabs", json!({ "tab": b })), &format!("{b} (current)"));
     assert_has!(agent.fails("tabs", json!({ "switch_to": b, "tab": b })), "not both");
     assert_eq!(tab_of(&agent.call("open", json!({ "url": "back", "goal": "order" }))), b);
-    assert_has!(agent.call("open", json!({ "url": "forward", "goal": "order" })), "Delivery");
+    assert_has!(agent.call("open", json!({ "url": "forward", "goal": "order" })), "Mug Shop");
     assert_eq!(tab_of(&agent.call("open", json!({ "url": "reload", "goal": "order", "tab": f }))), f);
     assert_has!(agent.call("read", json!({})), "Mug Shop");
     assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);

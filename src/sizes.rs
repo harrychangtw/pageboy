@@ -5,7 +5,7 @@
 //! The numbers are printed by `cargo test sizes -- --nocapture`.
 
 /// A little above what is measured today. `tools/list` is sent with every request the agent makes.
-const TOOL_LIST: usize = 5600;
+const TOOL_LIST: usize = 6000;
 const MENU: usize = 4000;
 const FOOTER: usize = 200;
 

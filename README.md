@@ -76,7 +76,7 @@ driven. **Cancel** on that bar also takes the tab back.
 
 | Tool | What it does |
 | --- | --- |
-| `open` | Opens an address in a new tab, and returns a menu for the goal. `back`, `forward` and `reload` stay in the tab |
+| `open` | Opens an address in a new tab, or in the tab that `tab` names, and returns a menu for the goal. `back`, `forward` and `reload` stay in the tab |
 | `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal or `look_for` |
 | `act` | Click, type, select, press, hover, scroll, answer dialogs, on a menu number or a locator. Several steps in one call, so a form takes one |
 | `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in 12,000-character pieces |
@@ -103,9 +103,9 @@ agent → tabs
   enough to move over, as `switch_to` is.
 - A tab that isn't shared is refused, and the answer lists the ids that are. With several tabs shared, none current and
   no `tab`, the answer says the same, so the next call can name one.
-- `open` loads into a new tab whenever a tab is already shared, so it never writes over a page you had open. To load
-  into a tab that is there, give `new_tab: false`, with `tab` to say which one. With no tab shared, it uses the one it
-  opens, as before.
+- `open` loads into the tab that `tab` names. With no `tab`, it opens a new tab whenever a tab is already shared, so
+  it never writes over a page you had open; `new_tab: true` opens a new tab even when `tab` names one, and
+  `new_tab: false` loads into the current tab when `tab` is left out. With no tab shared, it uses the one it opens.
 
 ### Checking motion without eyes
 
