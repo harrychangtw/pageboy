@@ -214,7 +214,7 @@ impl Number {
 
 /// Parses the reader's answer and keeps only picks that are on the page. The
 /// menu then takes names from the browser, so the reader can't mislabel anything.
-fn check(answer: &str, page: &Page) -> Result<Choice> {
+pub(crate) fn check(answer: &str, page: &Page) -> Result<Choice> {
     let start = answer.find('{').context("no JSON object")?;
     let mut stream = serde_json::Deserializer::from_str(&answer[start..]).into_iter::<Answer>();
     let parsed = stream.next().context("no JSON object")??;
@@ -237,7 +237,7 @@ fn check(answer: &str, page: &Page) -> Result<Choice> {
     })
 }
 
-fn merge(answers: Vec<Choice>, size: usize) -> Choice {
+pub(crate) fn merge(answers: Vec<Choice>, size: usize) -> Choice {
     if answers.len() == 1 {
         let mut only = answers.into_iter().next().expect("one answer");
         only.picks.truncate(size);

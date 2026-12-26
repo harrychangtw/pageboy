@@ -787,26 +787,8 @@ impl Tools {
         };
         let choice = menu::choose(self.reader.as_ref(), &self.config.menu, &page, &goal, look_for).await;
         let mut out = format!("{} ({}), tab {tab}\n", cut(&page.title, 80), cut(&page.url, 120));
-        if !choice.summary.is_empty() {
-            out.push_str(&format!("{}\n", choice.summary));
-        }
-        for (index, note) in &choice.picks {
-            out.push_str(&self.offer(tab, &page, *index, note));
-            out.push('\n');
-        }
-        if choice.picks.is_empty() {
-            out.push_str("Nothing on this page fits.\n");
-        }
-        if !choice.missing.is_empty() {
-            out.push_str(&format!("Not here: {}\n", choice.missing.trim()));
-        }
-        let rest = page.items.len() - choice.picks.len();
-        if rest > 0 {
-            out.push_str(&format!("({rest} more not listed; ask menu with look_for)"));
-        }
-        if let Some(why) = choice.by_rules.filter(|w| !w.is_empty()) {
-            out.push_str(&format!("\n(picked by simple rules, as {why})"));
-        }
+        let picks = choice.picks.iter().map(|(index, note)| self.offer(tab, &page, *index, note));
+        out.push_str(&menu_body(&choice, picks, page.items.len()));
         self.seen(tab).page = page;
         out.trim_end().to_owned()
     }
@@ -1015,6 +997,38 @@ fn words(page: &Page, line: &snapshot::Line) -> String {
         Piece::Item(i) => page.items[*i].name.as_str(),
     });
     pieces.collect::<Vec<_>>().join(" ")
+}
+
+/// Why simple rules made the menu: the first line, kept short.
+pub(crate) fn rules_reason(why: &str) -> String {
+    why.to_owned()
+}
+
+/// The menu under its first line: the summary, one line per pick, and the notes.
+pub(crate) fn menu_body(choice: &menu::Choice, picks: impl Iterator<Item = String>, items: usize) -> String {
+    let mut out = String::new();
+    if !choice.summary.is_empty() {
+        out.push_str(&format!("{}\n", choice.summary));
+    }
+    for pick in picks {
+        out.push_str(&pick);
+        out.push('\n');
+    }
+    if choice.picks.is_empty() {
+        out.push_str("Nothing on this page fits.\n");
+    }
+    if !choice.missing.is_empty() {
+        out.push_str(&format!("Not here: {}\n", choice.missing.trim()));
+    }
+    let rest = items - choice.picks.len();
+    if rest > 0 {
+        out.push_str(&format!("({rest} more not listed; ask menu with look_for)"));
+    }
+    if let Some(why) = choice.by_rules.as_deref().filter(|w| !w.is_empty()) {
+        let why = rules_reason(why);
+        out.push_str(&format!("\n(picked by simple rules, as {why})"));
+    }
+    out
 }
 
 /// The tool list as the agent's harness sees it. Kept short on purpose: it is

@@ -12,6 +12,8 @@ mod motion;
 mod paths;
 mod pictures;
 mod setup;
+#[cfg(test)]
+mod sizes;
 mod snapshot;
 mod tools;
 
