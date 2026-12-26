@@ -49,11 +49,15 @@ jobs:
         run: |
           path="$(npx --yes @puppeteer/browsers@3.3.3 install chrome@stable --path "$RUNNER_TEMP/chrome" --format '{{path}}' | tail -n 1)"
           test -x "$path"
+          "$path" --version
           echo "CHROME=$path" >> "$GITHUB_ENV"
 
       - name: Browser tests, headless
         env:
           PAGEBOY_TEST_CHROME: ${{ env.CHROME }}
+          # Ubuntu 24.04 and later deny user namespaces to programs without an AppArmor profile, so Chrome for Testing
+          # cannot start its sandbox here. These tests only open pages from this job's own loopback server.
+          PAGEBOY_TEST_CHROME_ARGS: --no-sandbox --enable-logging=stderr
         run: cargo test --test end_to_end -- --ignored --test-threads=1
 
       - name: tools/list size
