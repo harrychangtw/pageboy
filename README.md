@@ -319,8 +319,8 @@ cargo test                                                    # no browser neede
 PAGEBOY_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real one
 ```
 
-The extension's icon is drawn in `extension/icon.svg` for 48 and 128 px, and in `extension/icon-16.svg` and
-`extension/icon-32.svg` for the toolbar sizes, where simpler and heavier shapes stay sharp.
+The extension's icon is drawn once per size, in `extension/icon-16.svg`, `icon-32.svg`, `icon-48.svg` and
+`icon-128.svg`, each on whole pixels with pure white strokes so that no size has grey, soft lines.
 `tools/render-icons.sh "/path/to/Google Chrome for Testing"` renders the four PNGs with the same browser and
 ImageMagick 7 (`magick`), after a change to a drawing.
 
