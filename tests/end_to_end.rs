@@ -958,16 +958,31 @@ fn uploads() {
         "letter: letter.txt (8 bytes)"
     );
 
+    // A name stored in another Unicode form is still the same file.
+    let decomposed = world.home.join("Re\u{301}sume\u{301}.txt");
+    fs::write(&decomposed, "x").unwrap();
+    let decomposed = decomposed.to_string_lossy().into_owned();
+    assert_has!(
+        agent.call("upload", json!({ "files": [decomposed], "locator": { "name": "Photos" } })),
+        format!(
+            "Attached {} (1 bytes) to file field label \"Photos\".",
+            Path::new(&decomposed).file_name().unwrap().to_string_lossy()
+        )
+        .as_str()
+    );
+
     // Refusals: nothing reaches the page.
+    let off = agent.fails("upload", json!({ "files": [cv], "locator": { "name": "Older files" } }));
+    assert_has!(off, "file field label \"Older files\" is disabled.");
     let one = agent.fails("upload", json!({ "files": [cv, letter], "pick": pick }));
     assert_has!(one, "file field label \"Covering letter\" takes one file, and 2 were given.");
     let both = agent.fails("upload", json!({ "files": [cv], "pick": pick, "locator": { "name": "Photos" } }));
     assert_has!(both, "not both");
     let neither = agent.fails("upload", json!({ "files": [cv] }));
     assert_has!(neither, "needs a pick or a locator");
-    // A button in a form with three file fields could mean any of them.
+    // A button in a form with four file fields could mean any of them.
     let many = agent.fails("upload", json!({ "files": [cv], "locator": { "name": "Send again" } }));
-    assert_has!(many, "could mean 3 file fields", "file field label \"Photos\"", "Give a locator on the one to use");
+    assert_has!(many, "could mean 4 file fields", "file field label \"Photos\"", "Give a locator on the one to use");
     // Something in no form, with nothing above it that holds a file field: the page itself is not searched.
     let outside = agent.fails("upload", json!({ "files": [cv], "locator": { "name": "Help" } }));
     assert_has!(outside, "stands for no file field");
@@ -979,5 +994,5 @@ fn uploads() {
     ] {
         assert_has!(agent.fails("upload", json!({ "files": files, "pick": pick })), why);
     }
-    assert_eq!(page(&mut agent), "3 input, 3 change");
+    assert_eq!(page(&mut agent), "4 input, 4 change");
 }

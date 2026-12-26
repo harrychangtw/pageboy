@@ -700,14 +700,8 @@ impl Tools {
         if let Some(why) = upload::refused(&field, files.len()) {
             bail!("{why}");
         }
-        let held = element.set_files(0, &upload::paths(&files)).await?;
-        // What the page holds must be what was given, file for file.
-        let same = held.len() == files.len()
-            && held
-                .iter()
-                .zip(&files)
-                .all(|(h, f)| h[0].as_str() == Some(f.name.as_str()) && h[1].as_u64() == Some(f.size));
-        if !same {
+        let expected: Vec<[Value; 2]> = files.iter().map(|f| [json!(f.name), json!(f.size)]).collect();
+        if !element.set_files(0, &upload::paths(&files), &expected).await? {
             bail!("{} does not hold the files given, so the page may not have taken them.", field.said());
         }
         text(upload::attached(&files, &field))
@@ -1632,7 +1626,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "step": {
                         "type": "object",
-                        "description": "One step, as in act: {\"pick\":3}, or {\"locator\":{},\"do\":\"scroll\",\"text\":\"down 3 rows\"}.",
+                        "description": "One step, as in act: {\"pick\":3}, or {\"locator\":{\"name\":\"Orders\"},\"do\":\"scroll\",\"text\":\"down 3 rows\"}.",
                     },
                     "ms": { "type": "integer", "description": "Watch time in ms. Default 1200." },
                     "frames": { "type": "boolean", "description": "Also return a strip of frames as a picture." },

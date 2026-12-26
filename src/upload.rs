@@ -27,11 +27,19 @@ fn one(given: &str) -> Result<File> {
     if given.is_empty() {
         bail!("a path in files is empty.");
     }
-    let full = given.starts_with('/') || given == "~" || given.starts_with("~/");
-    let path = match given.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
-        None if given == "~" => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()),
-        None => PathBuf::from(given),
+    let home = |rest: &str| -> Result<PathBuf> {
+        // Without a home folder, `~/` would name a file next to Pageboy, so it is refused.
+        let home =
+            std::env::var_os("HOME").filter(|h| !h.is_empty()).context("\"~\" needs a home folder, and none is set")?;
+        Ok(PathBuf::from(home).join(rest))
+    };
+    let (path, full) = match given.strip_prefix("~/") {
+        Some(rest) => (home(rest)?, true),
+        None if given == "~" => (home("")?, true),
+        None => {
+            let path = PathBuf::from(given);
+            (path.clone(), path.is_absolute())
+        }
     };
     if !full {
         bail!("\"{given}\" is not a full path. Give the whole of it, such as /Users/me/Downloads/report.pdf.");
@@ -39,20 +47,23 @@ fn one(given: &str) -> Result<File> {
     let missing = match std::fs::metadata(&path) {
         Ok(_) => false,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(e) => return Err(e).context(format!("\"{}\" can't be reached", path.display())),
+        Err(e) => return Err(e).context(format!("\"{given}\" can't be reached")),
     };
     if missing {
-        bail!("\"{}\" is not there.", path.display());
+        bail!("\"{given}\" is not there.");
+    }
+    if path.is_dir() {
+        bail!("\"{given}\" is a folder, not a file.");
     }
     if !path.is_file() {
-        bail!("\"{}\" is a folder, not a file.", path.display());
+        bail!("\"{given}\" is not a file.");
     }
     // Only a file that can be opened is offered; its bytes are not read.
     if let Err(e) = std::fs::File::open(&path) {
-        bail!("\"{}\" can't be read: {e}.", path.display());
+        bail!("\"{given}\" can't be read: {e}.");
     }
     let size = std::fs::metadata(&path)?.len();
-    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let name = path.file_name().map_or_else(|| given.to_owned(), |n| n.to_string_lossy().into_owned());
     Ok(File { path, name, size })
 }
 
@@ -97,7 +108,8 @@ pub fn size(bytes: u64) -> String {
     if unit.is_empty() { format!("{bytes} bytes") } else { format!("{value:.1}{unit}") }
 }
 
-/// What the agent is told: not a path, as where a file came from is its own business.
+/// What the agent is told. A refusal names the path as the agent wrote it,
+/// so a `~/` path does not hand the home folder's name to the model.
 pub fn attached(files: &[File], field: &FileField) -> String {
     let names: Vec<String> = files.iter().map(|f| format!("{} ({})", f.name, size(f.size))).collect();
     format!("Attached {} to {}.", names.join(", "), field.said())
@@ -132,13 +144,16 @@ mod tests {
         std::fs::create_dir(dir.join("folder")).unwrap();
         let found = files(&[file.to_string_lossy().into_owned()]).unwrap();
         assert_eq!((found[0].name.as_str(), found[0].size), ("cv.txt", 5));
+        // A refusal names the path as it was given, never the home folder behind `~/`.
+        let error = files(&["~/no-such-file".to_owned()]).unwrap_err().to_string();
+        assert_eq!(error, "\"~/no-such-file\" is not there.");
         let full = |name: &str| dir.join(name).to_string_lossy().into_owned();
         for (given, why) in [
             (full("nope.txt"), "is not there"),
             (full("folder"), "is a folder, not a file"),
             ("cv.txt".to_owned(), "is not a full path"),
             ("~other/file.txt".to_owned(), "is not a full path"),
-            ("~/no-such-file".to_owned(), "is not there"),
+            ("/dev/null".to_owned(), "is not a file"),
             ("  ".to_owned(), "is empty"),
         ] {
             let error = files(std::slice::from_ref(&given)).unwrap_err().to_string();
@@ -149,6 +164,7 @@ mod tests {
         let inside = dir.strip_prefix(std::env::var("HOME").unwrap()).unwrap().display().to_string();
         let shown = files(&[format!("~/{inside}/cv.txt")]).unwrap()[0].path.clone();
         assert_eq!(shown, file);
+        assert_eq!(files(&[format!("~/{inside}/cv.txt")]).unwrap()[0].name, "cv.txt");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

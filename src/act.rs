@@ -211,33 +211,39 @@ impl<'a> Element<'a> {
         self.call(include_str!("js/file-fields.js"), &[json!(-1)]).await
     }
 
-    /// Puts the files on one of those inputs, as if picked by hand, and returns
-    /// what it holds afterwards: each file's name and size.
-    pub async fn set_files(&self, at: usize, paths: &[String]) -> Result<Vec<[Value; 2]>> {
+    /// Puts the files on one of those inputs, as if picked by hand. Says
+    /// whether it then holds exactly those files, each by name and size.
+    pub async fn set_files(&self, at: usize, paths: &[String], expected: &[[Value; 2]]) -> Result<bool> {
         // The input is handed back as an object, which the command that sets files takes.
         let script = without_comments(include_str!("js/file-fields.js"));
         let params =
             json!({ "objectId": self.object, "functionDeclaration": script, "arguments": [json!({ "value": at })] });
         let found: Value = self.browser.cdp(self.tab, self.session, "Runtime.callFunctionOn", params).await?;
         let input = found["result"]["objectId"].as_str().context("the file field is no longer on the page")?;
-        let params = json!({ "objectId": input, "files": paths });
-        self.browser.cdp::<Value>(self.tab, self.session, "DOM.setFileInputFiles", params).await?;
-        let held: Value = self
-            .browser
-            .cdp(
-                self.tab,
-                self.session,
-                "Runtime.callFunctionOn",
-                json!({
-                    "objectId": input,
-                    "functionDeclaration": "function () { return Array.from(this.files, (f) => [f.name, f.size]) }",
-                    "returnByValue": true,
-                }),
-            )
-            .await?;
+        // Whatever happens, the page is given up its handle on the input.
+        let set = async {
+            let params = json!({ "objectId": input, "files": paths });
+            self.browser.cdp::<Value>(self.tab, self.session, "DOM.setFileInputFiles", params).await?;
+            // A name is compared as it reads, so a name stored in either Unicode form matches.
+            let script = "function (expected) { \
+                const same = (a, b) => String(a).normalize('NFC') === String(b).normalize('NFC'); \
+                return this.files.length === expected.length && Array.from(this.files, (f, n) => \
+                    same(f.name, expected[n][0]) && f.size === expected[n][1]).every(Boolean) }";
+            let held: Value = self
+                .browser
+                .cdp(
+                    self.tab,
+                    self.session,
+                    "Runtime.callFunctionOn",
+                    json!({ "objectId": input, "functionDeclaration": script, "arguments": [json!({ "value": expected })],
+                        "returnByValue": true }),
+                )
+                .await?;
+            held["result"]["value"].as_bool().context("the file field is no longer on the page")
+        }
+        .await;
         let _ = self.browser.run(self.tab, self.session, "Runtime.releaseObject", json!({ "objectId": input })).await;
-        let held = held["result"]["value"].as_array().context("the file field is no longer on the page")?;
-        Ok(held.iter().map(|f| [f[0].clone(), f[1].clone()]).collect())
+        set
     }
 
     /// Replaces a field's content. Returns what the field holds afterwards.

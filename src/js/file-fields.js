@@ -26,6 +26,6 @@ function (which) {
   const tidy = (s) => s.replace(/\s+/g, ' ').trim();
   return found.map((e) => {
     const label = Array.from(e.labels || []).map((l) => tidy(l.textContent)).filter(Boolean).join(' ');
-    return { label: label.slice(0, 100), name: e.name || '', id: e.id || '', multiple: e.multiple, disabled: e.disabled };
+    return { label: label.slice(0, 100), name: e.name || '', id: e.id || '', multiple: e.multiple, disabled: e.matches(':disabled') };
   });
 }
