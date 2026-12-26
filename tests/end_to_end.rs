@@ -1,0 +1,495 @@
+//! Drives a real browser with the real extension, over MCP, the way an agent does.
+//!
+//! Needs Chrome for Testing or Chromium, as ordinary Chrome no longer loads
+//! extensions from the command line:
+//!
+//!     CARTE_TEST_CHROME=/path/to/chrome cargo test -- --ignored
+//!
+//! The reader and vision models are stand-ins that follow fixed rules.
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+const CARTE: &str = env!("CARGO_BIN_EXE_carte");
+
+// ---- pages and stand-in models --------------------------------------------
+
+fn serve() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            thread::spawn(move || answer(stream));
+        }
+    });
+    port
+}
+
+fn answer(mut stream: TcpStream) -> Option<()> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut first = String::new();
+    reader.read_line(&mut first).ok()?;
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = v.trim().parse().ok()?;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    let path = first.split(' ').nth(1)?;
+    let (status, kind, out) = if path.ends_with("/chat/completions") || path.ends_with("/v1/messages") {
+        let request: Value = serde_json::from_slice(&body).ok()?;
+        let (status, text) = stand_in(&request);
+        let reply = if path.ends_with("/v1/messages") {
+            json!({ "content": [{ "type": "thinking", "thinking": "hm" }, { "type": "text", "text": text }] })
+        } else {
+            json!({ "choices": [{ "message": { "content": text } }] })
+        };
+        (status, "application/json", reply.to_string().into_bytes())
+    } else {
+        let name = path.trim_start_matches('/').split(['?', '#']).next()?;
+        match fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages").join(name)) {
+            Ok(bytes) => ("200 OK", "text/html; charset=utf-8", bytes),
+            Err(_) => ("404 Not Found", "text/plain", b"no such page".to_vec()),
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        out.len()
+    );
+    stream.write_all(head.as_bytes()).ok()?;
+    stream.write_all(&out).ok()
+}
+
+/// Picks lines that share a word with the goal, with the slips real models make.
+fn stand_in(request: &Value) -> (&'static str, String) {
+    let last = request["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+    let blocks = last["content"].as_array().cloned().unwrap_or_default();
+    let pictures = blocks.iter().filter(|b| b["type"] != "text").count();
+    if pictures > 0 {
+        return ("200 OK", format!("The stand-in saw {pictures} picture."));
+    }
+    let text = last["content"].as_str().or(blocks.first().and_then(|b| b["text"].as_str())).unwrap_or_default();
+    match request["model"].as_str() {
+        Some("prose") => return ("200 OK", "Sure! You should click the big button.".into()),
+        Some("down") => return ("503 Service Unavailable", "busy".into()),
+        _ => {}
+    }
+    if text.contains("Question:") {
+        let total = text.lines().find(|l| l.contains("Total")).unwrap_or("nothing");
+        return ("200 OK", format!("It says: {total}"));
+    }
+    let ask = text.split("</page>").nth(1).unwrap_or_default();
+    let wanted = ask.split("for this: ").nth(1).or(ask.split("goal: ").nth(1)).unwrap_or_default();
+    let wanted: Vec<_> =
+        wanted.lines().next().unwrap_or_default().split(' ').filter(|w| w.len() > 3).map(str::to_lowercase).collect();
+    let mut picks = vec![json!({ "id": 9999, "note": "not on the page" })];
+    for part in text.split("</page>").next().unwrap_or_default().split('[').skip(1) {
+        if let Some((id, rest)) = part.split_once("] ")
+            && let Ok(id) = id.parse::<u32>()
+            && wanted.iter().any(|w| rest.to_lowercase().contains(w))
+        {
+            picks.push(json!({ "id": id, "note": "" }));
+        }
+    }
+    let answer = json!({ "summary": "Read by the stand-in.", "picks": picks, "missing": "" });
+    ("200 OK", format!("<think>maybe {{this}}</think>\n```json\n{answer}\n```"))
+}
+
+// ---- the browser and the agent's end ---------------------------------------
+
+struct World {
+    home: PathBuf,
+    chrome: Child,
+    port: u16,
+}
+
+impl World {
+    fn new(config: &str) -> World {
+        let chrome = std::env::var("CARTE_TEST_CHROME").expect("CARTE_TEST_CHROME names the browser to test with");
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("carte-test-{}-{n}", std::process::id()));
+        let profile = home.join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let port = serve();
+        fs::write(home.join("config.toml"), config.replace("PORT", &port.to_string())).unwrap();
+        let installed = Command::new(CARTE)
+            .args(["install", "--profile"])
+            .arg(&profile)
+            .env("CARTE_HOME", &home)
+            .stdout(Stdio::null())
+            .status();
+        assert!(installed.unwrap().success());
+
+        let mut command = Command::new(chrome);
+        command
+            .args(["--no-first-run", "--no-default-browser-check", "--no-proxy-server"])
+            .args(["--disable-background-networking", "--disable-component-update", "--window-size=1200,900"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--load-extension={}/extension", env!("CARGO_MANIFEST_DIR")))
+            .args(std::env::var("CARTE_TEST_CHROME_ARGS").unwrap_or_default().split_whitespace())
+            .arg("about:blank")
+            .env("CARTE_HOME", &home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let chrome = command.spawn().unwrap();
+        let world = World { home, chrome, port };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fs::read_dir(world.home.join("run")).map_or(0, |d| d.count()) == 0 {
+            assert!(Instant::now() < deadline, "the extension never started the native program");
+            thread::sleep(Duration::from_millis(50));
+        }
+        world
+    }
+
+    fn agent(&self) -> Agent {
+        let mut process = Command::new(CARTE)
+            .arg("mcp")
+            .env("CARTE_HOME", &self.home)
+            .env("NO_PROXY", "*")
+            .env("TEST_KEY", "k")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = process.stdin.take().unwrap();
+        let output = BufReader::new(process.stdout.take().unwrap());
+        let mut agent = Agent { process, input, output, next: 0 };
+        let hello = agent.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
+        assert_eq!(hello["serverInfo"]["name"], "carte");
+        agent
+    }
+
+    fn url(&self, page: &str) -> String {
+        format!("http://127.0.0.1:{}/{page}", self.port)
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        // The whole group, as Chrome is many processes.
+        let _ = Command::new("kill").args(["-TERM", "--", &format!("-{}", self.chrome.id())]).status();
+        let _ = self.chrome.wait();
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+struct Agent {
+    process: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    next: u64,
+}
+
+impl Agent {
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let request = json!({ "jsonrpc": "2.0", "id": self.next, "method": method, "params": params });
+        writeln!(self.input, "{request}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], self.next, "{reply}");
+        reply["result"].clone()
+    }
+
+    fn raw(&mut self, tool: &str, args: Value) -> Value {
+        self.request("tools/call", json!({ "name": tool, "arguments": args }))
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> String {
+        let result = self.raw(tool, args);
+        let text = text_of(&result);
+        assert_ne!(result["isError"], true, "{tool} failed: {text}");
+        println!("--- {tool}\n{text}");
+        text
+    }
+
+    fn fails(&mut self, tool: &str, args: Value) -> String {
+        let result = self.raw(tool, args);
+        let text = text_of(&result);
+        assert_eq!(result["isError"], true, "{tool} should have failed: {text}");
+        text
+    }
+
+    /// The number a menu gives to the first entry that contains `what`.
+    fn find(&mut self, what: &str) -> u32 {
+        let menu = self.call("menu", json!({ "look_for": what }));
+        number(&menu, what)
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+fn text_of(result: &Value) -> String {
+    let texts = result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+fn number(menu: &str, what: &str) -> u32 {
+    let line = menu.lines().find(|l| l.contains(what) && l.starts_with(|c: char| c.is_ascii_digit()));
+    let line = line.unwrap_or_else(|| panic!("no entry with {what} in:\n{menu}"));
+    line.split(' ').next().unwrap().parse().unwrap()
+}
+
+macro_rules! assert_has {
+    ($text:expr, $($part:expr),+ $(,)?) => {{
+        let text = &$text;
+        $(assert!(text.contains($part), "expected {:?} in:\n{text}", $part);)+
+    }};
+}
+
+const READER: &str =
+    "[reader]\nbase_url = \"http://127.0.0.1:PORT/v1\"\nmodel = \"good\"\napi_key_env = \"TEST_KEY\"\n";
+
+// ---- tests -----------------------------------------------------------------
+
+#[test]
+#[ignore = "needs a browser"]
+fn shopping() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "take the red mug out" }));
+    assert_has!(menu, "Mug Shop", "(in: Red mug", "Add gift wrap", "[Small / Medium / Large]", "open-cart");
+    assert!(!menu.contains("closed drawer") && !menu.contains("Not displayed"), "{menu}");
+
+    // Three buttons have the same name. The right one goes, and its number with it.
+    let remove = number(&menu, "(in: Red mug");
+    assert_has!(agent.call("act", json!({ "steps": [{ "pick": remove }] })), "Total: $28.00", "still work");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": remove }] })), "no longer on the page");
+    assert_has!(agent.call("read", json!({})), "Blue mug", "Green mug");
+
+    let size = number(&menu, "\"Size\"");
+    assert_has!(agent.call("act", json!({ "steps": [{ "pick": size, "text": "large" }] })), "Size L");
+    let refused = agent.fails("act", json!({ "steps": [{ "pick": size, "do": "select", "text": "Huge" }] }));
+    assert_has!(refused, "Small / Medium / Large");
+    let later = agent.find("Pay later");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": later }] })), "disabled");
+
+    // A dialog blocks the page until it's answered.
+    let empty = number(&menu, "Empty cart");
+    assert_has!(agent.call("act", json!({ "steps": [{ "pick": empty }] })), "confirm dialog", "Empty the whole cart?");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": size }] })), "confirm dialog");
+    let kept = agent.call("act", json!({ "steps": [{ "do": "dialog", "text": "dismiss" }] }));
+    assert_has!(kept, "Kept the cart");
+
+    // Something covered isn't clicked through whatever covers it.
+    let subscribe = agent.find("Subscribe");
+    let opened = agent.call("act", json!({ "steps": [{ "pick": subscribe }] }));
+    let checkout = number(&menu, "Checkout");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": checkout }] })), "covered by div#modal");
+    agent.call("act", json!({ "steps": [{ "pick": number(&opened, "No thanks") }] }));
+    let next = agent.call("act", json!({ "steps": [{ "pick": checkout }, { "pick": size }] }));
+    assert_has!(next, "form.html", "weren't done", "Place order");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn forms() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("form.html"), "goal": "order" }));
+    assert!(!menu.contains("hunter2"), "a password got out: {menu}");
+    let at = |what| number(&menu, what);
+    let result = agent.call(
+        "act",
+        json!({ "steps": [
+            { "pick": at("Full name"), "text": "Ada 張" },
+            { "pick": at("Email").to_string(), "text": "ada@example.com" },
+            { "pick": at("Password"), "text": "s3cret!" },
+            { "pick": at("Date"), "text": "2026-12-31" },
+            { "pick": at("Notes"), "text": "one\ntwo" },
+            { "pick": at("Gift message"), "text": "Happy 🎂" },
+            { "pick": at("I agree") },
+            { "pick": at("Fast") },
+            { "pick": at("Place order") },
+        ] }),
+    );
+    assert_has!(result, "Order received", "Ada 張", "7 chars", "2026-12-31", "\"agree\":true", "(checked)");
+    assert!(!result.contains("s3cret"), "a password got out: {result}");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": at("Date"), "text": "soon" }] })), "2026-12-31");
+    assert!(!agent.call("read", json!({})).contains("s3cret"));
+    let cleared = json!({ "steps": [{ "pick": at("Notes"), "text": "" }, { "pick": at("Email"), "do": "press", "text": "Control+A" }, { "do": "press", "text": "Backspace" }] });
+    agent.call("act", cleared);
+    let after = agent.call("menu", json!({}));
+    assert!(!after.contains("ada@example.com") && !after.contains("one two"), "{after}");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn frames_and_shadow_roots() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    // The second frame is on another site, so it runs in another process.
+    let menu = agent.call("open", json!({ "url": world.url("frames.html"), "goal": "pay" }));
+    for (button, says) in [
+        ("Pay same", "same by a real click"),
+        ("Pay other", "other by a real click"),
+        ("Shadow button", "Shadow clicked"),
+    ] {
+        assert_has!(agent.call("act", json!({ "steps": [{ "pick": number(&menu, button) }] })), says);
+    }
+    let name = number(&menu, "(in: Inside other");
+    agent.call("act", json!({ "steps": [{ "pick": name, "text": "Ada" }] }));
+    assert_has!(agent.call("read", json!({})), "Card name: Ada");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn tabs_and_addresses() {
+    let world = World::new("[sites]\nblock = [\"localhost\"]\n");
+    let mut agent = world.agent();
+    assert_has!(agent.call("tabs", json!({})), "No tabs are shared");
+    assert_has!(agent.fails("menu", json!({})), "Use open first");
+    let shop = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order" }));
+    let link = number(&shop, "Order form");
+    let form = agent.call("act", json!({ "steps": [{ "pick": link }] }));
+    assert_has!(form, "opened a new tab", "Place order");
+    // Numbers belong to one tab, and say so when used in another.
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": link }] })), "Switch with tabs first");
+    let first = shop.lines().next().unwrap().rsplit(' ').next().unwrap().to_owned();
+    let list = agent.call("tabs", json!({ "switch_to": first }));
+    assert_eq!(list.lines().count(), 2, "{list}");
+    assert_has!(agent.call("open", json!({ "url": "reload", "goal": "x" })), "Mug Shop");
+    assert_has!(agent.fails("open", json!({ "url": "forward", "goal": "x" })), "no page to go to");
+    let bottom = agent.call("act", json!({ "steps": [{ "do": "scroll", "text": "bottom" }] }));
+    assert_has!(bottom, "100% of the way");
+    for bad in ["file:///etc/passwd", "javascript:alert(1)//://", "chrome://settings"] {
+        assert_has!(agent.fails("open", json!({ "url": bad, "goal": "x" })), "Only http and https");
+    }
+    let blocked = format!("localhost:{}/shop.html", world.port);
+    assert_has!(agent.fails("open", json!({ "url": blocked, "goal": "x" })), "block list");
+    // Being sent there by another page is no way in either.
+    assert_has!(agent.fails("open", json!({ "url": world.url("bounce.html"), "goal": "x" })), "block list");
+    assert_has!(agent.fails("look", json!({})), "block list");
+    agent.call("open", json!({ "url": world.url("shop.html"), "goal": "x" }));
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": 1, "button": "left" }] })), "unknown field `button`");
+
+    // A second agent has the same browser, and a current tab of its own.
+    let mut other = world.agent();
+    assert_has!(other.fails("menu", json!({})), "none is chosen");
+    other.call("open", json!({ "url": world.url("form.html"), "goal": "x" }));
+    assert_has!(agent.call("menu", json!({})), "Mug Shop");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_lost_connection_comes_back() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "x" }));
+    // The sockets are named after the process that Chrome started.
+    let socket = fs::read_dir(world.home.join("run")).unwrap().next().unwrap().unwrap().path();
+    let host = socket.file_stem().unwrap().to_str().unwrap().to_owned();
+    assert!(Command::new("kill").arg(&host).status().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let step = json!({ "steps": [{ "pick": number(&menu, "gift wrap") }] });
+    loop {
+        // The tab is still shared, and the numbers still mean the same things.
+        let result = agent.raw("act", step.clone());
+        if result["isError"] != true {
+            assert_has!(text_of(&result), "Gift wrap added");
+            return;
+        }
+        assert!(Instant::now() < deadline, "{}", text_of(&result));
+    }
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn the_reader_model() {
+    let world = World::new(READER);
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "checkout" }));
+    assert_has!(menu, "Read by the stand-in.", "\"Checkout\"", "more not listed");
+    assert!(!menu.contains("Remove") && !menu.contains("9999") && !menu.contains("simple rules"), "{menu}");
+    let again = agent.call("menu", json!({ "look_for": "the terms page" }));
+    assert_has!(again, "\"Terms\"");
+    assert!(!again.contains("Checkout"), "{again}");
+    assert_has!(agent.call("read", json!({ "question": "What is the total?" })), "It says: 3 items. Total: $42.00");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_reader_that_fails_is_replaced_by_rules() {
+    for model in ["prose", "down"] {
+        let world = World::new(&READER.replace("good", model));
+        let mut agent = world.agent();
+        let menu = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "checkout" }));
+        assert_has!(menu, "\"Checkout\"", "simple rules", "the reader failed");
+    }
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn pictures() {
+    let vision = "[agent]\nsees_images = false\n[vision]\napi = \"anthropic\"\nbase_url = \"http://127.0.0.1:PORT\"\nmodel = \"eyes\"\n";
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "checkout" }));
+    for args in [json!({}), json!({ "full_page": true }), json!({ "pick": number(&menu, "Checkout") })] {
+        let result = agent.raw("look", args);
+        assert_eq!(result["content"][0]["mimeType"], "image/jpeg", "{result}");
+    }
+    drop((agent, world));
+
+    // An agent that can't see gets words in their place.
+    let world = World::new(vision);
+    let mut agent = world.agent();
+    agent.call("open", json!({ "url": world.url("shop.html"), "goal": "checkout" }));
+    assert_has!(agent.call("look", json!({})), "stand-in saw 1 picture");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn motion() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("motion.html"), "goal": "check the animations" }));
+    let mut watch = |button: &str| {
+        let step = json!({ "pick": number(&menu, &format!("\"{button}\"")) });
+        agent.call("motion", json!({ "step": step, "ms": 1000 }))
+    };
+    let drawer = watch("Open menu");
+    assert_has!(
+        drawer,
+        "nav#drawer",
+        "moves right 280 px",
+        "ease-out",
+        "CSS transition on transform, 400 ms",
+        "\"Orders\""
+    );
+    assert!(!drawer.contains("a \"Orders\""), "links move with the drawer: {drawer}");
+    assert_has!(watch("Save"), "div#toast \"Saved\"", "fades in from 0% to 100%", "linear");
+    assert_has!(watch("Jump"), "div#ball", "moves right 160 px", "single jump");
+    assert_has!(watch("Spring"), "div#ball", "springy, overshooting", "wobbling");
+    assert_has!(watch("Stutter"), "frames dropped while moving");
+    assert_has!(watch("Draw"), "No element moved", "canvas");
+    assert_has!(watch("Tint"), "animates backgroundColor over 500 ms");
+    assert_has!(watch("Nothing"), "Nothing moved");
+    let strip = agent.raw("motion", json!({ "step": { "pick": number(&menu, "Draw") }, "ms": 600, "frames": true }));
+    assert_eq!(strip["content"][1]["type"], "image", "{}", text_of(&strip));
+}

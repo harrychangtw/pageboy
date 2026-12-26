@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Motion</title><style>
+body{margin:0;font:16px sans-serif} main{margin:320px 0 0 340px}
+#drawer{position:fixed;left:0;top:0;width:280px;height:100%;background:#246;color:#fff;transform:translateX(-100%);transition:transform 400ms ease-out}
+#drawer.on{transform:none} #drawer a{display:block;padding:12px;color:#fff}
+#toast{position:fixed;right:20px;top:20px;padding:12px;background:#282;color:#fff;opacity:0;transition:opacity 300ms linear} #toast.on{opacity:1}
+#ball{position:absolute;left:340px;top:200px;width:40px;height:40px;background:#d42;border-radius:50%}
+#tint{transition:background-color 500ms;background:#eee}#tint.on{background:#fc0}
+canvas{border:1px solid}
+</style></head><body>
+<nav id="drawer"><a href="#a">Home</a><a href="#b">Orders</a><a href="#c">Settings</a></nav><div id="toast">Saved</div><div id="ball"></div>
+<main><button id="open">Open menu</button> <button id="save">Save</button> <button id="spring">Spring</button> <button id="jump">Jump</button> <button id="stutter">Stutter</button> <button id="draw">Draw</button> <button id="tint">Tint</button> <button id="nothing">Nothing</button>
+<p><canvas id="c" width="300" height="80"></canvas></p></main>
+<script>
+document.getElementById("open").onclick = () => drawer.classList.toggle("on");
+save.onclick = () => toast.classList.add("on");
+const move = (ms, f, busy) => { const t0 = performance.now(); let n = 0; const go = (t) => { const p = Math.min(1, Math.max(0, (t - t0) / ms)); ball.style.left = 340 + 300 * f(p) + "px"; if (busy && ++n % 6 === 0) { const s = performance.now(); while (performance.now() - s < 90); } if (p < 1) requestAnimationFrame(go); }; requestAnimationFrame(go); };
+spring.onclick = () => move(700, (p) => (p === 1 ? 1 : 1 - Math.exp(-6 * p) * Math.cos(14 * p)));
+jump.onclick = () => (ball.style.left = "500px");
+stutter.onclick = () => move(800, (p) => p, true);
+draw.onclick = () => { const g = c.getContext("2d"); const t0 = performance.now(); const go = (t) => { g.clearRect(0, 0, 300, 80); g.fillRect((t - t0) / 4, 20, 40, 40); if (t - t0 < 800) requestAnimationFrame(go); }; requestAnimationFrame(go); };
+tint.onclick = () => tint.classList.toggle("on");
+</script></body></html>

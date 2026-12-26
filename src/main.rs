@@ -1,0 +1,60 @@
+//! Carte: a browser harness that hands an agent a short menu instead of a page.
+
+mod act;
+mod browser;
+mod config;
+mod host;
+mod link;
+mod mcp;
+mod menu;
+mod model;
+mod motion;
+mod paths;
+mod pictures;
+mod setup;
+mod snapshot;
+mod tools;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(version, about = "A browser harness that hands an agent a short menu instead of a whole page")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Serve the browser tools to an agent, over MCP on stdin and stdout
+    Mcp,
+    /// Let your browsers start this program for the extension
+    Install {
+        /// Only for the browser that keeps its data in this folder
+        #[arg(long)]
+        profile: Option<PathBuf>,
+    },
+    /// Check that every part is connected and working
+    Doctor,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // Chrome can't pass a subcommand. It passes the extension's address instead.
+    if std::env::args().nth(1).is_some_and(|a| a.starts_with("chrome-extension://")) {
+        let result = host::run().await;
+        if let Err(e) = &result {
+            eprintln!("carte: {e:#}"); // Chrome keeps this in its own log
+        }
+        // Returning would wait for a read on stdin that may never end, and the
+        // extension only reconnects once this process is gone.
+        std::process::exit(result.is_err().into());
+    }
+    match Cli::parse().command {
+        Command::Mcp => mcp::run(tools::Tools::new(config::Config::load()?)?).await,
+        Command::Install { profile } => setup::install(profile.as_deref()),
+        Command::Doctor => setup::doctor().await,
+    }
+}

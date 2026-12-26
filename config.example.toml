@@ -1,0 +1,33 @@
+# Copy to ~/.carte/config.toml. Everything here is optional.
+
+# The fast model that reads pages in its own context, so your agent doesn't.
+# Without it, Carte still works: plain rules pick the menu instead.
+[reader]
+api = "openai"                          # or "anthropic", for a /v1/messages endpoint
+base_url = "http://localhost:8000/v1"   # "/chat/completions" is added to this
+model = "deepseek"
+api_key_env = "CARTE_READER_KEY"        # the variable's name, not the key
+timeout_s = 20
+max_tokens = 1500
+
+# Merged into each request as is. Reading a page needs no thinking, and turning
+# it off is most of the speed. How to do that depends on your server and model.
+# extra = { chat_template_kwargs = { thinking = false } }
+
+# A model that can see. It describes screenshots and motion in words when your
+# agent can't take pictures. Leave it out if you have none.
+[vision]
+base_url = "http://localhost:8001/v1"
+model = "your-vision-model"
+api_key_env = "CARTE_VISION_KEY"
+
+[agent]
+sees_images = true    # false if the model behind your agent is text only
+
+[menu]
+size = 12             # the most entries a menu may have
+page_chars = 40000    # longer pages are split into parts read side by side
+max_parts = 4
+
+[sites]
+block = []            # for example ["mybank.com"]; subdomains are included

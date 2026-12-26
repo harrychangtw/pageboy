@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Delivery</title></head><body>
+<h1>Delivery details</h1>
+<form id="f"><p><label>Full name <input name="name" required value="old value"></label></p>
+<p><label>Email <input type="email" name="email" required></label></p>
+<p><label>Password <input type="password" name="pw" value="hunter2-secret"></label></p>
+<p><label>Date <input type="date" name="date"></label></p>
+<p><label>Notes <textarea name="notes"></textarea></label></p>
+<div contenteditable="true" role="textbox" aria-label="Gift message" style="border:1px solid;min-height:30px">draft</div>
+<p><input type="checkbox" id="agree" style="position:absolute;opacity:0"><label for="agree" style="border:1px solid;padding:4px">I agree</label></p>
+<p><label><input type="radio" name="speed" value="slow"> Slow</label><label><input type="radio" name="speed" value="fast"> Fast</label></p>
+<button>Place order</button></form><pre id="out"></pre>
+<script>f.onsubmit = (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(f)); d.agree = agree.checked; d.gift = document.querySelector("[contenteditable]").innerText; d.pw = d.pw.length + " chars"; out.textContent = "Order received: " + JSON.stringify(d); };</script>
+</body></html>

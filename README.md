@@ -1,0 +1,147 @@
+# Carte
+
+A browser harness for agents that run on your own models. It works in the Chrome you already use, and gives the agent a
+short menu to pick from instead of a whole page.
+
+```
+you:    remove the red mug and check out
+agent → open  shop.example, goal "remove the red mug and check out"
+      ← Your cart has 3 items, $42.00 in total.
+        1 button "Remove" (in: Red mug)
+        2 button "Checkout"
+        (13 more not listed; ask menu with look_for)
+agent → act   [{"pick": 1}, {"pick": 2}]
+```
+
+Claude in Chrome needs a direct Anthropic plan, so it is off when Claude Code points at your own endpoint. Carte is an
+ordinary MCP server, so it works with whatever model sits behind Claude Code, and with any other MCP client.
+
+## How it works
+
+```
+Claude Code ──MCP──▶ carte ──socket──▶ carte (started by Chrome) ──native messaging──▶ extension ──▶ your tabs
+                       │
+                       └──▶ reader model: page + goal in, menu out. A fresh context every time.
+```
+
+- **The extension** is a relay, about 200 lines of JavaScript. Chrome has no way for Rust to call its extension
+  functions directly, so this part can't be Rust. It holds the list of tabs you share, and refuses everything else.
+- **The program** is one Rust binary that holds everything else. It joins Chrome's layout snapshot with its
+  accessibility tree, asks the reader, checks the answer, and sends real mouse and keyboard input.
+- **The reader** is a fast model of yours. It sees the page and the goal, never the agent's conversation. It answers with
+  numbers, and names on the menu come from Chrome, so it can't mislabel or invent a button. Without a reader, or when it
+  fails, plain rules make the menu, and the menu says so.
+
+## Set up on a Mac
+
+You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
+
+1. Build it and tell Chrome about it, from this folder:
+
+   ```sh
+   cargo install --path .
+   carte install
+   ```
+
+2. Open `chrome://extensions`, switch on **Developer mode**, press **Load unpacked** and choose the `extension` folder.
+
+3. Set up your models. This works without them, only less well.
+
+   ```sh
+   cp config.example.toml ~/.carte/config.toml   # then put in your address and model name
+   ```
+
+   Remove the `[vision]` part if you have no model that can see. Keys stay in environment variables, and the file names
+   the variable.
+
+4. Check every link of the chain:
+
+   ```sh
+   carte doctor
+   ```
+
+5. Add it to Claude Code. `--env` passes your key along, so leave it out if your server needs none.
+
+   ```sh
+   claude mcp add carte --scope user --env CARTE_READER_KEY="$CARTE_READER_KEY" -- "$(which carte)" mcp
+   ```
+
+Linux works the same way. Windows isn't supported yet.
+
+## Using it
+
+The agent opens tabs of its own, in a tab group called Carte. To let it use a tab you already have open, click Carte's
+button in the toolbar while on that tab, and click again to take it back. Chrome shows a bar while a tab is being
+driven. **Cancel** on that bar also takes the tab back.
+
+| Tool | What it does |
+| --- | --- |
+| `open` | Opens an address, and returns a menu for the goal |
+| `menu` | A menu of the page as it is now. `look_for` reads the page again for something the last menu left out |
+| `act` | Click, type, select, press, hover, scroll, answer dialogs. Several steps in one call, so a form takes one |
+| `read` | Answers a question about the page's text, or returns the text |
+| `look` | A screenshot, only when asked for: the window, the whole page, or one thing close up |
+| `motion` | Does a step and reports in words what moved |
+| `tabs` | Lists, switches and closes shared tabs |
+
+The seven descriptions come to roughly 950 tokens.
+
+### Checking motion without eyes
+
+`motion` measures instead of looking. It notes where every element is on every frame, then works out what happened:
+
+```
+1. nav#drawer "Home Orders Settings": moves right 280 px, fast then slowing (ease-out),
+   declared as CSS transition on transform, 400 ms, ease-out, 36 to 437 ms.
+Smoothness: no frames dropped (one every 17 ms).
+```
+
+So a model that takes only text can still check a design's motion. For a canvas or video, where no element moves, it
+reports which part of the picture changed and when. `frames: true` adds a strip of frames as one picture.
+
+## Things to know
+
+- **It acts as you.** In a shared tab the agent can do whatever you could, and Carte doesn't ask before it buys, sends or
+  deletes. Your agent's own permission prompts are the check on that. Put sites it must never touch in `[sites] block`.
+- **Page text goes to your reader model.** Password fields are the exception: what's in them never leaves the browser.
+- **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
+  the page. Its summary is still based on what the page says.
+- **Tool search.** Claude Code normally holds MCP tools back until its model searches for them. Self-hosted servers may
+  not know that format, so Carte asks to have its tools loaded from the start.
+
+## Limits of this version
+
+- No file uploads, no dragging, and no reading of the console or network.
+- Chrome's own pages, the Web Store and local files are off limits.
+- Very large pages are slow. A table of 2,000 rows and 6,000 buttons takes about two seconds to read, nearly all of it
+  spent inside Chrome.
+- If Chrome stops the extension's worker, reconnecting can take up to 30 seconds.
+
+## Working on it
+
+```sh
+cargo test                                                    # no browser needed
+CARTE_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real one
+```
+
+The second needs Chrome for Testing or Chromium, since ordinary Chrome no longer loads extensions from the command line.
+`npx @puppeteer/browsers install chrome@stable` gets one. The models in those tests are stand-ins that follow fixed
+rules. On Linux without a screen, add `xvfb-run`. As root, set `CARTE_TEST_CHROME_ARGS=--no-sandbox`.
+
+| File | Holds |
+| --- | --- |
+| `extension/background.js` | The relay, and the list of shared tabs |
+| `src/host.rs`, `src/link.rs` | The two ends of the connection |
+| `src/browser.rs` | Tabs, frames, dialogs, waiting for a page to settle |
+| `src/snapshot.rs` | Page to text and usable things |
+| `src/menu.rs`, `src/model.rs` | The reader, its prompts, the check on its answers, and the rules |
+| `src/act.rs` | Mouse and keyboard |
+| `src/motion.rs`, `src/js/watch.js` | Measuring motion and putting it into words |
+| `src/tools.rs`, `src/mcp.rs` | What the agent sees |
+
+## Where the ideas came from
+
+Everything here was written for this project. These were read about first:
+[Open Claude in Chrome](https://github.com/noemica-io/open-claude-in-chrome), for having Chrome start the native program
+so that several agents can share one browser, and [chromewright](https://github.com/bnomei/chromewright), for tying
+what an agent may point at to the page it was shown.

@@ -1,0 +1,29 @@
+[package]
+name = "carte"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A browser harness that hands an agent a short menu instead of a whole page"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "sync", "time", "process", "signal"] }
+toml = "0.9"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# Pictures are unbearably slow to decode without this.
+[profile.dev.package."*"]
+opt-level = 2
+
+[lints.rust]
+unsafe_code = "forbid"

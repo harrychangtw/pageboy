@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Carte",
+  "version": "0.1.0",
+  "description": "Lets your own local agent read and use the tabs you share with it.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6jFhgzOrkBdDC/a9Ho+SN4LTYOgkjlk6g2rqZcELDi4AJh8XgqKll52kaHs3DfyrEPRKApW7wGf1zdUFon06q43+zzvxSQJxgVYhYa9VxdK3cW8S7WabRJyRhZfUgGJzTwNmJpefB/C2GZxA8ys730Oyr6eaxQnaz3299fFCFCiDpyj6X4XmRT+1JnXpNc1KX8o8S4xEFMksbV2ki0+9AIXccyBkBXiUMyMvMvttzOtGoPSJKYPAAdXxthTzL+lbL59nx57SpUvv6pR/mldrNokcQ1ycrtlhqcHflaKwWRQQo5WuVcPeQL9cjVgScvU/OHa31kF+wpPQKMgGgLz3CQIDAQAB",
+  "minimum_chrome_version": "125",
+  "permissions": ["debugger", "nativeMessaging", "tabs", "tabGroups", "storage", "alarms"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Carte: click to share or unshare this tab with your agent" }
+}

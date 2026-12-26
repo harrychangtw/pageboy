@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Frames</title></head><body>
+<h1>Outer page</h1><p>Some text before the frames.</p>
+<iframe src="/inner.html?same" style="margin-left:60px;width:400px;height:160px;border:5px solid red"></iframe>
+<iframe id="x" style="margin-left:30px;width:400px;height:160px;border:3px solid blue"></iframe>
+<shadow-box></shadow-box>
+<script>x.src = "http://localhost:" + location.port + "/inner.html?other";
+customElements.define("shadow-box", class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: "closed" }); r.innerHTML = "<button>Shadow button</button><p id=o></p>"; r.querySelector("button").onclick = () => (r.querySelector("#o").textContent = "Shadow clicked"); } });</script>
+</body></html>
