@@ -688,7 +688,9 @@ impl Tools {
                     self.browser
                         .run(tab, session, "DOM.focus", json!({ "backendNodeId": backend }))
                         .await
-                        .with_context(|| format!("{} can't take the keyboard", found.label()))?;
+                        .with_context(|| {
+                            format!("{} is no longer on the page, or can't take the keyboard", found.label())
+                        })?;
                 }
                 self.browser.unless_dialog(tab, act::press(&self.browser, tab, keys)).await?;
                 return Ok(format!("Pressed {keys}."));
@@ -840,10 +842,11 @@ impl Tools {
     }
 
     /// What a step points at, as the page is now.
-    async fn resolve(&self, tab: i64, target: &Target) -> Result<Found> {
+    async fn resolve(&mut self, tab: i64, target: &Target) -> Result<Found> {
         match target {
             Target::Pick(pick) => {
-                let offered = self.session.offered(tab, *pick)?;
+                // Found again if the page has redrawn it, as any step with a number does.
+                let (_, offered) = self.element_key(tab, *pick).await?;
                 Ok(Found { key: offered.key, role: offered.role, name: offered.name, pick: Some(*pick) })
             }
             Target::Locator(locator) => self.locate(tab, locator).await,

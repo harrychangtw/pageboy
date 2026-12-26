@@ -11,7 +11,8 @@ function (sign, kind, n) {
   let box = null;
   // The area found before, as the element this is called on may have been redrawn since.
   const kept = kind === "none" && window.__carteArea;
-  if (kept?.isConnected) box = kept;
+  // Only for a thing inside that area, or one redrawn since. An area kept from an earlier step can be another pane's.
+  if (kept?.isConnected && (!this.isConnected || kept.contains(this))) box = kept;
   if (!box) for (let e = up(this); e; e = up(e)) if (fits(e)) { box = e; break; }
   const root = document.scrollingElement;
   if (!box && fits(root)) box = root;
@@ -21,14 +22,16 @@ function (sign, kind, n) {
   if (!box) return { why: "nothing", before: null, top: 0, height: 0, most: 0, row: 0, rows: 0, first: null, last: null };
 
   // The rows are the first lot of alike children at the top of the area, two or more.
-  let list = box, kids = [];
+  let kids = [];
   if (box !== root) {
+    // The rows are the largest lot of children on the way down, so a pane made of a heading and a list gives the list.
+    let level = box;
     for (let depth = 0; depth < 4; depth++) {
-      kids = [...list.children].filter((k) => k.getBoundingClientRect().height > 0);
-      if (kids.length >= 2) break;
-      const inner = [...list.children].map((k) => [k, k.children.length]).sort((a, b) => b[1] - a[1])[0];
-      if (!inner || inner[1] === 0) { kids = []; break; }
-      list = inner[0];
+      const children = [...level.children].filter((k) => k.getBoundingClientRect().height > 0);
+      if (children.length > kids.length) kids = children;
+      const inner = [...level.children].map((k) => [k, k.children.length]).sort((a, b) => b[1] - a[1])[0];
+      if (!inner || inner[1] === 0) break;
+      level = inner[0];
     }
     if (kids.length < 2) kids = [];
   }

@@ -93,7 +93,15 @@ impl Locator {
         let name = self.name.as_ref().map(|n| folded(n));
         let text = self.text.as_ref().map(|t| folded(t));
         let by_role = |item: &Item| role.as_ref().is_none_or(|r| folded(&item.role) == *r);
-        let exact = |item: &Item| name.as_ref().is_none_or(|n| folded(&item.name) == *n);
+        // A whole name, with the text found somewhere in the thing.
+        let exact = |item: &Item| {
+            name.as_ref().is_none_or(|n| folded(&item.name) == *n)
+                && text.as_ref().is_none_or(|t| {
+                    [&item.name, item.value.as_deref().unwrap_or(""), item.context.as_deref().unwrap_or("")]
+                        .iter()
+                        .any(|f| folded(f).contains(t))
+                })
+        };
         let part = |item: &Item| {
             name.as_ref().is_none_or(|n| folded(&item.name).contains(n))
                 && text.as_ref().is_none_or(|t| {
@@ -134,8 +142,7 @@ impl Locator {
                 Ok(found)
             }
             None => {
-                let near: Vec<usize> =
-                    pool.iter().enumerate().filter(|(_, i)| !i.name.is_empty()).map(|(n, _)| n).collect();
+                let near = nearest(&pool, self.name.as_deref().or(self.text.as_deref()).unwrap_or(""));
                 Err(match near.is_empty() {
                     true => format!("Nothing on the page matches {self}."),
                     false => format!("Nothing on the page matches {self}. Closest: {}", list(&pool, &near, numbers)),
@@ -143,6 +150,20 @@ impl Locator {
             }
         }
     }
+}
+
+/// The things nearest to what was looked for, by the pairs of letters they share.
+fn nearest(pool: &[Item], wanted: &str) -> Vec<usize> {
+    let pairs = |t: &str| folded(t).chars().zip(folded(t).chars().skip(1)).collect::<Vec<_>>();
+    let wanted = pairs(wanted);
+    let mut near: Vec<(usize, usize)> = pool
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !i.name.is_empty())
+        .map(|(n, i)| (n, pairs(&i.name).iter().filter(|p| wanted.contains(p)).count()))
+        .collect();
+    near.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    near.into_iter().map(|(n, _)| n).collect()
 }
 
 /// Up to five things, each with its menu number where it has one.
@@ -245,6 +266,19 @@ mod tests {
         assert_eq!(
             find(json!({ "name": "Chekout" }), &page, &numbers).unwrap_err(),
             "Nothing on the page matches name \"Chekout\". Closest: 1 button \"Checkout\", 2 link \"Cart\""
+        );
+        // The nearest come first, not the first on the page.
+        let (far, numbers) =
+            made(&[("button", "Settings", false), ("link", "Open cart", false), ("button", "Checkout", false)]);
+        assert_eq!(
+            find(json!({ "name": "Checkout now" }), &far, &numbers).unwrap_err(),
+            "Nothing on the page matches name \"Checkout now\". Closest: 3 button \"Checkout\", 1 button \"Settings\", 2 link \"Open cart\""
+        );
+        // A whole role is not enough when the text is not found in it.
+        let (one, numbers) = made(&[("button", "Reload", true), ("link", "Cart 7", true)]);
+        assert_eq!(
+            find(json!({ "role": "button", "text": "Cart 7" }), &one, &numbers).unwrap_err(),
+            "Nothing on the page matches role \"button\", text \"Cart 7\". Closest: 1 button \"Reload\""
         );
         assert_eq!(
             find(json!({ "role": "button", "name": "Cart" }), &page, &numbers).unwrap_err(),

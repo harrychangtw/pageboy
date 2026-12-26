@@ -87,12 +87,15 @@ impl<'a> Element<'a> {
             // A list may still be scrolling the element into place: the point is good only if it
             // reads the same twice. If it never settles, the last point is used as before.
             point = Some(found);
-            let settled = wait > 0 || look().await?.0.is_some_and(|again| Self::near(again, found));
+            let settled = wait > 120 || look().await?.0.is_some_and(|again| Self::near(again, found));
             if settled {
                 return Ok(found);
             }
         }
-        if let Some(point) = point {
+        // If it never settles but is still there and reachable, the last point is used.
+        if last.is_none()
+            && let Some(point) = point
+        {
             return Ok(point);
         }
         match last {
@@ -316,7 +319,8 @@ impl Way {
         if moved.abs() < 1.0 {
             return if self.how == How::Edge {
                 let end = if self.sign > 0.0 { "bottom" } else { "top" };
-                let there = if (now.top - now.most).abs() < 2.0 || now.top < 2.0 {
+                let at_end = if self.sign > 0.0 { (now.top - now.most).abs() < 2.0 } else { now.top < 2.0 };
+                let there = if at_end {
                     format!("{area} is already at its {end}")
                 } else {
                     format!("{area} did not move towards its {end}")
