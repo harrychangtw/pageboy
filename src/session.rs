@@ -137,14 +137,51 @@ impl Session {
     /// The menu made before for this page, goal and search, if there is one.
     /// Its numbers still mean the same things, as nothing was removed since.
     fn cached(&mut self, tab: i64, page: &Page, goal: &str, look_for: Option<&str>) -> Option<String> {
-        let page = page.fingerprint();
-        let menus = &mut self.seen.entry(tab).or_default().menus;
-        let found = menus.iter().position(|m| m.look_for.as_deref() == look_for && m.goal == goal && m.page == page)?;
+        let printed = page.fingerprint();
+        let seen = self.seen.entry(tab).or_default();
+        let found =
+            seen.menus.iter().position(|m| m.look_for.as_deref() == look_for && m.goal == goal && m.page == printed)?;
+        let text = seen.menus[found].text.clone();
         // Used again, so kept as the most recent.
-        let text = menus[found].text.clone();
-        let menu = menus.remove(found);
-        menus.push(menu);
+        let menu = seen.menus.remove(found);
+        seen.menus.push(menu);
+        self.follow(tab, page);
         Some(text)
+    }
+
+    /// Points the tab's numbers at the things they name in this page, for a
+    /// page that has the same content on other elements, as after a redraw.
+    fn follow(&mut self, tab: i64, page: &Page) {
+        let seen = self.seen.entry(tab).or_default();
+        let keys: Vec<_> = seen
+            .offered
+            .values()
+            .filter(|o| !page.items.iter().any(|i| i.key == o.key))
+            .map(|o| o.key.clone())
+            .collect();
+        for key in keys {
+            let Some(pick) = seen.numbers.get(&key).copied() else { continue };
+            let Some(offered) = seen.offered.get(&pick) else { continue };
+            let alike: Vec<usize> = page
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.role == offered.role && i.name == offered.name)
+                .map(|(n, _)| n)
+                .collect();
+            // Only when one thing there is plainly the same.
+            let [found] = alike[..] else { continue };
+            let only = &page.items[found].key;
+            let same = page.items[found].context.as_deref().is_none()
+                || offered.context.as_deref().is_none()
+                || page.items[found].context == offered.context;
+            if !same {
+                continue;
+            }
+            seen.numbers.remove(&key);
+            seen.numbers.insert(only.clone(), pick);
+            seen.offered.get_mut(&pick).expect("offered for a number").key = only.clone();
+        }
     }
 
     /// Gives an item its number, the one it had before if it had one.
@@ -267,6 +304,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_redrawn_page_keeps_its_numbers() {
+        let (reader, count) = measure::reader().await;
+        let mut session = Session::default();
+        let mut redrawn = form("");
+        for item in &mut redrawn.items {
+            item.key.backend += 100;
+        }
+        let first = menu(&mut session, &reader, &form(""), None).await;
+        count.reset();
+        // The same words on other elements: the menu is given again, and its
+        // numbers now name the new elements, so a change in them is told.
+        assert_eq!(menu(&mut session, &reader, &redrawn, None).await, first);
+        assert_eq!(calls(&count), 0);
+        let number: u32 =
+            first.lines().find(|l| l.contains("Email")).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(session.offered(TAB, number).unwrap().key, redrawn.items[1].key);
+        let mut filled = redrawn.clone();
+        filled.items[1].value = Some("ada@example.com".into());
+        assert!(
+            session
+                .changes(TAB, &redrawn, &filled, &[1], &[])
+                .contains("is now: textbox \"Email\" = \"ada@example.com\"")
+        );
+    }
+
+    #[tokio::test]
     async fn only_a_few_menus_are_kept() {
         let (reader, count) = measure::reader().await;
         let mut session = Session::default();
@@ -310,6 +373,8 @@ mod tests {
         page = form("");
         page.items[2].options = vec!["Small".into(), "Large".into()];
         assert_eq!(changed(&mut session, &before, &page, 2), "\n3 is now: combobox \"Size\" [Small / Large]");
+        page.items[2].options = vec![];
+        assert_eq!(changed(&mut session, &before, &page, 2), "\n3 is now: combobox \"Size\" has no choices now");
         page = form("");
         page.items[4] = item(5, "button", "Place the order now", None, &[]);
         assert_eq!(changed(&mut session, &before, &page, 4), "\n5 is now: button \"Place the order now\"");
@@ -339,11 +404,30 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(page.outline(), ["Sizes (x3)", "Colours", "Red"]);
-        assert_eq!(page.fingerprint(), "T\n\nSizes (x3)\nColours\nRed\n");
+        assert_eq!(page.fingerprint(), "T\n\nSizes\nSizes\n \nSizes\nColours\n\n\nRed\n");
         let again = page.outline();
         let mut other = page.clone();
         other.title = "Other".into();
         assert_ne!(other.fingerprint(), page.fingerprint());
         assert_eq!(page.outline(), again);
+
+        // A line in view, then one below the window: the marker is still there.
+        let mut scrolling =
+            Page { title: "S".into(), lines: vec![text("Top"), text("Low")], scrolls: true, ..Default::default() };
+        scrolling.lines[1].in_view = false;
+        assert_eq!(scrolling.outline(), ["Top", "--- not in the window right now ---", "Low"]);
+
+        // Pages that print the same once left out are still told apart.
+        let mut one = Page { title: "T".into(), lines: vec![text("Sizes (x2)")], ..Default::default() };
+        let two = Page { title: "T".into(), lines: vec![text("Sizes"), text("Sizes")], ..Default::default() };
+        assert_eq!(one.outline(), two.outline());
+        assert_ne!(one.fingerprint(), two.fingerprint());
+        one.lines.push(text(" "));
+        assert_eq!(one.outline().len(), 1);
+        assert_ne!(one.fingerprint(), two.fingerprint());
+        let mut blank = two.clone();
+        blank.lines.insert(1, text(""));
+        assert_eq!(blank.outline(), two.outline());
+        assert_ne!(blank.fingerprint(), two.fingerprint());
     }
 }

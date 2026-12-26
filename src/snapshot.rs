@@ -851,10 +851,26 @@ impl Page {
         out
     }
 
-    /// The page as the reader model sees it: text in reading order, with
-    /// everything usable marked by its number in `items`. Blank lines are left
-    /// out, and lines that follow one another with the same words are given
-    /// once, with how many times they come.
+    /// One line as the reader model sees it: text, and everything usable
+    /// marked by its number in `items`.
+    fn reader_line(&self, line: &Line) -> String {
+        let mut text = if line.heading { "# ".to_owned() } else { String::new() };
+        for (n, piece) in line.pieces.iter().enumerate() {
+            if n > 0 {
+                text.push(' ');
+            }
+            match piece {
+                Piece::Text(t) => text.push_str(&cut(t, 400)),
+                Piece::Item(i) => text.push_str(&format!("[{i}] {}", self.items[*i].describe())),
+            }
+        }
+        text
+    }
+
+    /// The page as the reader model sees it: lines in reading order. Blank lines
+    /// are left out, and lines that follow one another with the same words are
+    /// given once, with how many times they come, blank lines between them
+    /// included.
     pub fn outline(&self) -> Vec<String> {
         let mut out = vec![];
         let mut below = false;
@@ -867,7 +883,8 @@ impl Page {
             }
         };
         for line in &self.lines {
-            let marker = if !below && !line.in_view && !out.is_empty() && self.scrolls {
+            let shown = !out.is_empty() || kept.is_some();
+            let marker = if !below && !line.in_view && shown && self.scrolls {
                 Some("--- not in the window right now ---")
             } else if below && line.in_view {
                 Some("--- in the window ---")
@@ -879,16 +896,7 @@ impl Page {
                 out.push(marker.to_owned());
             }
             below = !line.in_view;
-            let mut text = if line.heading { "# ".to_owned() } else { String::new() };
-            for (n, piece) in line.pieces.iter().enumerate() {
-                if n > 0 {
-                    text.push(' ');
-                }
-                match piece {
-                    Piece::Text(t) => text.push_str(&cut(t, 400)),
-                    Piece::Item(i) => text.push_str(&format!("[{i}] {}", self.items[*i].describe())),
-                }
-            }
+            let text = self.reader_line(line);
             if text.trim().is_empty() {
                 continue;
             }
@@ -906,13 +914,16 @@ impl Page {
 
 impl Page {
     /// What decides whether a page read again gives the same menu: its title,
-    /// address and the lines the reader is given, which hold every item's
-    /// value, state and choices. Two captures that print the same here are
-    /// taken to be the same page.
+    /// address and every line as the reader is given it, blank lines too and
+    /// with nothing left out, each with whether it is in the window. Two
+    /// captures that print the same here are taken to be the same page.
     pub fn fingerprint(&self) -> String {
         let mut out = format!("{}\n{}\n", self.title, self.url);
-        for line in self.outline() {
-            out.push_str(&line);
+        for line in &self.lines {
+            if !line.in_view {
+                out.push('\u{1e}');
+            }
+            out.push_str(&self.reader_line(line));
             out.push('\n');
         }
         out
@@ -940,8 +951,12 @@ impl Item {
             }
         }
         if self.options != now.options {
-            out.push(' ');
-            out.push_str(&list(&now.options));
+            if now.options.is_empty() {
+                out.push_str(" has no choices now");
+            } else {
+                out.push(' ');
+                out.push_str(&list(&now.options));
+            }
         }
         out
     }

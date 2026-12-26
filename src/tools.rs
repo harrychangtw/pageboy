@@ -923,11 +923,13 @@ pub(crate) fn shortened(answer: &str) -> String {
         return answer.to_owned();
     }
     let head: String = answer.chars().take(ANSWER).collect();
-    // A whole sentence or line ends better than half a number.
+    // A whole sentence or line ends better than half a word, and a word better
+    // than half a number.
     let end = ["\n", ". "]
         .iter()
         .filter_map(|sep| head.rfind(sep).filter(|at| *at >= ANSWER / 2).map(|at| at + sep.len() - 1))
         .max()
+        .or_else(|| head.rfind(' ').filter(|at| *at >= ANSWER / 2))
         .unwrap_or(ANSWER);
     let head: String = head.chars().take(end).collect();
     format!("{}\n(Shortened: the answer was {} characters.)", head.trim_end(), answer.chars().count())
@@ -1101,6 +1103,9 @@ mod tests {
         // With no sentence end near the limit, the answer is cut where it must be.
         let long = shortened(&"z".repeat(5000));
         assert!(long.starts_with(&"z".repeat(2000)), "{long}");
+        // With no sentence end, the answer stops at a word's end.
+        let words = shortened(&vec!["ab"; 2000].join(" "));
+        assert!(words.ends_with(" ab\n(Shortened: the answer was 5999 characters.)"), "{words}");
     }
 
     #[test]
