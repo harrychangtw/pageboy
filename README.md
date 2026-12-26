@@ -77,16 +77,16 @@ driven. **Cancel** on that bar also takes the tab back.
 | Tool | What it does |
 | --- | --- |
 | `open` | Opens an address in a new tab, or in the tab that `tab` names, and returns a menu for the goal. `back`, `forward` and `reload` stay in the tab |
-| `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal or `look_for` |
+| `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal, or when an earlier menu left something out and `look_for` says what |
 | `act` | Click, type, select, press, hover, scroll, answer dialogs, on a menu number or a locator. Several steps in one call, so a form takes one |
 | `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in pieces: 12,000 characters by default, up to 50,000. On a JSON page, one node by JSON Pointer |
 | `look` | A screenshot, only when asked for: the window, the whole page, or one menu entry or locator close up. Never more than 1,400 px on a side |
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists the shared tabs, and switches to or closes one |
-| `js` | Runs JavaScript in the page and returns its value as text |
+| `js` | Runs JavaScript in the page, as the user, and returns its value as text |
 | `download` | Saves a file the page fetches with its login, in `~/Downloads/Carte/` |
 
-The nine descriptions come to about 5.5 KB, roughly 1,400 tokens. Printed by `cargo test sizes -- --nocapture`.
+The nine descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
 
 ### Working in several tabs
 
@@ -98,11 +98,13 @@ agent → tabs
         1740189 "Order 42" https://shop.example/orders/42
 ```
 
-- `open`, `menu`, `act`, `read`, `look`, `motion` and `tabs` take a `tab` id, as text or a number. The call works in
+- `open`, `menu`, `act`, `read`, `look`, `motion`, `tabs`, `js` and `download` take a `tab` id, as text or a number. The call works in
   that tab, which is then the current one: a call that leaves `tab` out uses the current tab, so one call with `tab` is
   enough to move over, as `switch_to` is.
 - A tab that isn't shared is refused, and the answer lists the ids that are. With several tabs shared, none current and
   no `tab`, the answer says the same, so the next call can name one.
+- A `tab`, `switch_to` or `close` that is text and not a number, as `"seven"`, is refused as `"seven" is not a tab id: give a
+  number from tabs`. In `act`, a `pick` that is not a number is refused as a menu number.
 - `open` loads into the tab that `tab` names. With no `tab`, it opens a new tab whenever a tab is already shared, so
   it never writes over a page you had open; `new_tab: true` opens a new tab even when `tab` names one, and
   `new_tab: false` loads into the current tab when `tab` is left out. With no tab shared, it uses the one it opens.
