@@ -470,7 +470,8 @@ fn explicit_tabs() {
     let listed = [a, b].iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     assert_has!(wrong, &format!("Tab {} isn't shared with you. Shared tabs: {listed}.", a + 1000));
     for tool in ["menu", "act", "read", "look", "motion"] {
-        assert_has!(agent.fails(tool, json!({ "tab": a + 1000 })), "isn't shared with you");
+        let args = if tool == "act" { json!({ "steps": [{ "pick": 1 }], "tab": a + 1000 }) } else { json!({ "tab": a + 1000 }) };
+        assert_has!(agent.fails(tool, args), "isn't shared with you");
     }
 
     // A second agent has no tab chosen among several, until it names one.
@@ -502,7 +503,7 @@ fn explicit_tabs() {
     assert_has!(agent.call("tabs", json!({ "tab": b })), &format!("{b} (current)"));
     assert_has!(agent.fails("tabs", json!({ "switch_to": b, "tab": b })), "not both");
     assert_eq!(tab_of(&agent.call("open", json!({ "url": "back", "goal": "order" }))), b);
-    assert_has!(agent.call("open", json!({ "url": "forward", "goal": "order" })), "Mug Shop");
+    assert_has!(agent.call("open", json!({ "url": "forward", "goal": "order" })), "Delivery");
     assert_eq!(tab_of(&agent.call("open", json!({ "url": "reload", "goal": "order", "tab": f }))), f);
     assert_has!(agent.call("read", json!({})), "Mug Shop");
     assert_eq!(agent.call("tabs", json!({})).lines().count(), 4);
