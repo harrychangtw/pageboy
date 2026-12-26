@@ -3,7 +3,7 @@
 use crate::{
     config,
     model::Client,
-    snapshot::{Item, Page, cut},
+    snapshot::{Item, Page, cut, cut_at_end},
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -125,7 +125,7 @@ pub async fn answer(reader: &Client, settings: &config::Menu, page: &Page, quest
             "Page{part_note}: {}\nAddress: {}\n\n<page>\n{part}\n</page>\n\nQuestion: {question}",
             page.title, page.url
         );
-        async move { reader.ask(ANSWERER, &user, &[]).await }
+        async move { asked(reader, &user).await }
     });
     let answers = join_all(asks).await.into_iter().collect::<Result<Vec<_>>>()?;
     if total == 1 {
@@ -136,7 +136,21 @@ pub async fn answer(reader: &Client, settings: &config::Menu, page: &Page, quest
          Combine their answers into one.\n\n{}\n\nQuestion: {question}",
         answers.join("\n\n---\n\n")
     );
-    reader.ask(ANSWERER, &user, &[]).await
+    asked(reader, &user).await
+}
+
+/// Asks once more when the answer came back empty or not as JSON, which happen
+/// without a cause a second ask cannot fix. Any other failure is returned at
+/// once. A failure after the second ask says that the reader was asked twice.
+pub(crate) async fn asked(reader: &Client, user: &str) -> Result<String> {
+    let first = match reader.ask(ANSWERER, user, &[]).await {
+        Err(e) if e.is::<crate::model::Unusable>() => e,
+        other => return other,
+    };
+    reader
+        .ask(ANSWERER, user, &[])
+        .await
+        .with_context(|| format!("asked twice, the first answer being unusable: {first:#}"))
 }
 
 /// Runs futures side by side and keeps their order.
@@ -185,15 +199,18 @@ fn split(lines: Vec<String>, settings: &config::Menu) -> Vec<String> {
 }
 
 /// The readers' note on what the page lacks, then that some parts of a long page
-/// could not be read, within the limit on such notes.
+/// could not be read, within the limit on such notes. The unread part comes
+/// last and is always whole; when both do not fit, the readers' note is cut
+/// shorter, at a sentence's or a word's end when one ends late enough, else at
+/// its limit.
 fn unread(missing: &str, failure: &str) -> String {
-    let reason = crate::tools::rules_reason(failure);
-    let note = if missing.trim().is_empty() {
-        format!("Part of this long page went unread ({reason}).")
-    } else {
-        format!("{missing} Part of this long page went unread ({reason}).")
-    };
-    cut(note.trim_end(), MISSING)
+    let unread = format!("Part of this long page went unread ({}).", crate::tools::rules_reason(failure));
+    let missing = missing.trim_end();
+    if missing.is_empty() {
+        return unread;
+    }
+    let room = MISSING.saturating_sub(unread.chars().count() + 1);
+    format!("{} {unread}", cut_at_end(missing, room))
 }
 
 #[derive(Deserialize)]
@@ -249,12 +266,12 @@ pub(crate) fn check(answer: &str, page: &Page) -> Result<Choice> {
             Pick::Bare(id) => Some((id.get()?, String::new())),
         })
         .filter(|(id, _)| *id < page.items.len() && seen.insert(*id))
-        .map(|(id, note)| (id, cut(&crate::snapshot::clean(&note), 80)))
+        .map(|(id, note)| (id, cut_at_end(&crate::snapshot::clean(&note), 80)))
         .collect();
     Ok(Choice {
-        summary: cut(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), SUMMARY),
+        summary: cut_at_end(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), SUMMARY),
         picks,
-        missing: cut(&crate::snapshot::clean(&parsed.missing.unwrap_or_default()), MISSING),
+        missing: cut_at_end(&crate::snapshot::clean(&parsed.missing.unwrap_or_default()), MISSING),
         by_rules: None,
     })
 }
@@ -271,9 +288,9 @@ pub(crate) fn merge(answers: Vec<Choice>, size: usize) -> Choice {
         (0..longest).flat_map(|n| answers.iter().filter_map(move |a| a.picks.get(n))).take(size).cloned().collect();
     let join = |f: fn(&Choice) -> &str| answers.iter().map(f).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     Choice {
-        summary: cut(&join(|a| &a.summary), SUMMARY),
+        summary: cut_at_end(&join(|a| &a.summary), SUMMARY),
         // One part lacking something says little when another part has picks.
-        missing: if picks.is_empty() { cut(&join(|a| &a.missing), MISSING) } else { String::new() },
+        missing: if picks.is_empty() { cut_at_end(&join(|a| &a.missing), MISSING) } else { String::new() },
         picks,
         by_rules: None,
     }
@@ -368,6 +385,15 @@ pub fn entry(number: u32, item: &Item, note: &str, duplicate: bool) -> String {
 mod tests {
     use super::*;
     use crate::snapshot::NodeKey;
+    use serde_json::json;
+    use std::{
+        collections::VecDeque,
+        io::{BufRead, Read, Write},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     fn item(role: &str, name: &str) -> Item {
         Item {
@@ -386,6 +412,77 @@ mod tests {
 
     fn page(items: Vec<Item>) -> Page {
         Page { items, ..Default::default() }
+    }
+
+    /// A reader stand-in that answers each request with the next reply, and
+    /// counts what it was asked.
+    fn stand_in_reader(replies: Vec<(&'static str, String)>) -> (Client, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let replies = std::sync::Mutex::new(replies.into_iter().collect::<VecDeque<_>>());
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                // Read as much of the request as it says it has, so the client is not cut off early.
+                let mut reader = std::io::BufReader::new(stream.try_clone().expect("a copy of the stream"));
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let (status, body) = replies.lock().unwrap().pop_front().expect("a reply for each ask");
+                let reply =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                count.fetch_add(1, Ordering::Relaxed);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let model = toml::from_str::<config::Model>(&format!(
+            "base_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"stand-in\""
+        ))
+        .unwrap();
+        (Client::new(&model).unwrap(), asked)
+    }
+
+    fn reply(text: &str) -> (&'static str, String) {
+        ("200 OK", json!({ "choices": [{ "message": { "content": text } }] }).to_string())
+    }
+
+    #[tokio::test]
+    async fn an_unusable_answer_is_asked_for_once_more() {
+        // An empty answer, or one that is not JSON, each gets one more ask.
+        for bad in [reply(""), ("200 OK", "<html>busy</html>".into())] {
+            let (reader, asks) = stand_in_reader(vec![bad, reply("Three mugs.")]);
+            assert_eq!(asked(&reader, "page").await.unwrap(), "Three mugs.");
+            assert_eq!(asks.load(Ordering::Relaxed), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn two_bad_answers_in_a_row_end_in_an_error_that_says_so() {
+        let (reader, asks) = stand_in_reader(vec![reply("   "), reply("")]);
+        let error = asked(&reader, "page").await.unwrap_err();
+        assert_eq!(asks.load(Ordering::Relaxed), 2, "no third ask");
+        let said = format!("{error:#}");
+        for part in ["asked twice", "sent an empty answer"] {
+            assert!(said.contains(part), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_not_asked_for_again() {
+        let (reader, asks) = stand_in_reader(vec![("503 Service Unavailable", "busy".into())]);
+        let error = asked(&reader, "page").await.unwrap_err();
+        assert_eq!(asks.load(Ordering::Relaxed), 1);
+        assert!(format!("{error:#}").contains("503"), "{error:#}");
     }
 
     #[test]
@@ -441,7 +538,7 @@ mod tests {
             by_rules: None,
         };
         let merged = merge((0..4).map(choice).collect(), 12);
-        assert_eq!(merged.summary.chars().count(), 601, "600 characters and the ellipsis");
+        assert_eq!(merged.summary.chars().count(), 599, "at most 600 characters, then the ellipsis");
         assert!(merged.summary.starts_with("Part 0. sss"));
         // With picks, the parts' notes on what is missing are left out, as before.
         assert!(merged.missing.is_empty());
@@ -449,15 +546,96 @@ mod tests {
         assert_eq!(none.missing.chars().count(), 201);
     }
 
+    /// Words with a sentence end ("lorem. lorem") at character `stop`.
+    fn sentence(len: usize, stop: usize) -> String {
+        let mut text: String = std::iter::repeat_n("lorem", len / 5 + 2).collect::<Vec<_>>().join(" ");
+        text.truncate(len);
+        text.replace_range(stop - 1..stop + 1, ". ");
+        text
+    }
+
+    /// A reader's answer that holds a choice's summary and note.
+    fn json(c: &Choice) -> String {
+        serde_json::json!({ "summary": c.summary, "picks": [], "missing": c.missing }).to_string()
+    }
+
+    #[test]
+    fn cut_text_without_spaces_is_cut_at_its_limit() {
+        // Three bytes per character: the limit counts characters, not bytes.
+        let text = "中".repeat(700);
+        assert_eq!(cut_at_end(&text, 600).chars().count(), 601);
+        // One sentence end, early by characters though late by bytes, is not used.
+        let text = format!("中{}.{}", "中".repeat(200), "文".repeat(400));
+        assert_eq!(cut_at_end(&text, 600).chars().count(), 601);
+    }
+
+    #[test]
+    fn a_cut_summary_and_note_end_at_a_sentence_or_word() {
+        // A sentence ends in the last half: the summary stops there.
+        let late = Choice { summary: sentence(700, 550), missing: String::new(), ..Default::default() };
+        let choice = check(&json(&late), &Page::default()).expect("parsed");
+        let text = sentence(700, 550);
+        assert_eq!(choice.summary, format!("{}…", text.chars().take(550).collect::<String>()));
+        // The last sentence ends too early to be worth losing the rest: a word's end.
+        let early = Choice { summary: sentence(700, 100), ..Default::default() };
+        let choice = check(&json(&early), &Page::default()).expect("parsed");
+        assert!(choice.summary.chars().count() <= 601, "{}", choice.summary);
+        assert!(choice.summary.ends_with("lorem…"), "{}", choice.summary);
+        // The note on what is missing, in both cases.
+        let late = Choice { missing: sentence(300, 150), ..Default::default() };
+        let choice = check(&json(&late), &Page::default()).expect("parsed");
+        let text = sentence(300, 150);
+        assert_eq!(choice.missing, format!("{}…", text.chars().take(150).collect::<String>()));
+        let early = Choice { missing: sentence(300, 20), ..Default::default() };
+        let choice = check(&json(&early), &Page::default()).expect("parsed");
+        assert!(choice.missing.chars().count() <= 201, "{}", choice.missing);
+        assert!(choice.missing.ends_with("lorem…"), "{}", choice.missing);
+        // Merged parts are cut the same way.
+        let parts = (0..2).map(|_| Choice { summary: sentence(400, 320), ..Default::default() }).collect();
+        let text = sentence(400, 320);
+        assert_eq!(merge(parts, 0).summary, format!("{}…", text.chars().take(320).collect::<String>()));
+    }
+
     #[test]
     fn an_unread_part_is_said_in_short() {
         let short = unread("", "the reader failed: it timed out");
         assert_eq!(short, "Part of this long page went unread (the reader failed: it timed out).");
-        // The reader's own note comes first and keeps its 200 characters; the reason follows.
-        let long = unread(&"m".repeat(200), &format!("the reader failed: {}\nmore", "x".repeat(300)));
-        assert_eq!(long.chars().count(), 201);
-        assert!(long.ends_with('…'));
-        assert!(long.starts_with("mmmm"));
+        // A reader's note of 200 characters is cut shorter: the unread line is
+        // still whole, and the two stay within the limit. A reason cut at 120
+        // characters leaves the reader's note what is left.
+        let note = format!("{} x", "m".repeat(198));
+        assert_eq!(note.chars().count(), MISSING);
+        let failure = format!("the reader failed: {}\nmore", "x".repeat(300));
+        let line = format!(" Part of this long page went unread ({}).", crate::tools::rules_reason(&failure));
+        let room = MISSING - line.chars().count();
+        let long = unread(&note, &failure);
+        assert_eq!(long, format!("{}…{line}", "m".repeat(room)));
+        // With a sentence end late in what is left, the note ends at that sentence.
+        let line = " Part of this long page went unread (the reader failed: it timed out).";
+        let text = sentence(300, 120);
+        let late = unread(&text, "the reader failed: it timed out");
+        assert_eq!(late, format!("{}…{line}", text.chars().take(120).collect::<String>().trim_end()));
+        // A note with no word or sentence end late is cut at its limit, in characters.
+        let cjk = unread(&"中".repeat(300), "the reader failed: it timed out");
+        let room = MISSING - line.chars().count();
+        assert_eq!(cjk, format!("{}…{line}", "中".repeat(room)));
+    }
+
+    #[test]
+    fn a_pick_note_ends_at_a_sentence_or_word() {
+        let page = page(vec![item("link", "a"), item("link", "b")]);
+        let note = sentence(300, 20);
+        let cjk = "中".repeat(300);
+        let json = serde_json::json!({ "picks": [{ "id": 0, "note": note }, { "id": 1, "note": cjk }] });
+        let choice = check(&json.to_string(), &page).expect("parsed");
+        // A word's end: the last word that ends within 80 characters.
+        assert_eq!(choice.picks[0].1, format!("{}…", note.chars().take(77).collect::<String>()));
+        // No word end: the limit, in characters.
+        assert_eq!(choice.picks[1].1, format!("{}…", "中".repeat(80)));
+        let json = serde_json::json!({ "picks": [{ "id": 0, "note": sentence(300, 60) }] });
+        let choice = check(&json.to_string(), &page).expect("parsed");
+        let text = sentence(300, 60);
+        assert_eq!(choice.picks[0].1, format!("{}…", text.chars().take(60).collect::<String>().trim_end()));
     }
 
     #[test]

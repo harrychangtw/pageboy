@@ -79,7 +79,7 @@ driven. **Cancel** on that bar also takes the tab back.
 | `open` | Opens an address in a new tab, or in the tab that `tab` names, and returns a menu for the goal. `back`, `forward` and `reload` stay in the tab |
 | `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal or `look_for` |
 | `act` | Click, type, select, press, hover, scroll, answer dialogs, on a menu number or a locator. Several steps in one call, so a form takes one |
-| `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in 12,000-character pieces |
+| `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in pieces: 12,000 characters by default, up to 50,000. On a JSON page, one node by JSON Pointer |
 | `look` | A screenshot, only when asked for: the window, the whole page, or one menu entry or locator close up. Never more than 1,400 px on a side |
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists the shared tabs, and switches to or closes one |
@@ -150,6 +150,28 @@ Scrolled down 3 rows in ul#orders: 120 px down (3 rows at 40 px). In view: "Orde
 answer says how far the area moved and what is in view now. Without a number or a locator, the window scrolls as
 before.
 
+### Reading a large page or a JSON page
+
+Without a question, `read` returns the page's text 12,000 characters at a time, and each answer ends with where to read
+on: `from` starts at that character. `max_chars` raises or lowers the size of a piece, from 1,000 to 50,000. A larger
+piece saves rounds, and costs more tokens for text you may not need.
+
+```
+read  {"path": "/files/0/name"}                     report-007.csv
+read  {"path": "/files/12"}                         {"name": "report-012.csv", "size": 1444, ...}
+read  {"path": "", "max_chars": 50000}              the whole document
+```
+
+- `path` is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) into a page whose text is JSON, as an API
+  answers. The empty path is the whole document. A string comes back as it is; anything else in JSON form, on more
+  lines, keys in the order the page has them.
+- A page that is not JSON, or a path with no node, is an error that says what is there: the first keys, or how long
+  the array is.
+- A question and a path can't be given together. `from` counts from the start of the node the path names.
+- When the reader answers a question with nothing, or with something that is not JSON, Carte asks it once more. A
+  server that can't be reached or that answers with an error is not asked again. A reader that answers nothing every
+  time is asked twice for each question.
+
 ## Things to know
 
 - **It acts as you.** In a shared tab the agent can do whatever you could, and Carte doesn't ask before it buys, sends or
@@ -167,7 +189,8 @@ before.
   nothing more goes to a model. It only finds what is on the page at that moment, so a row a long list has not drawn
   yet cannot be found. Scroll first.
 - **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
-  the page. Its summary is still based on what the page says.
+  the page. Its summary is still based on what the page says, and when it is longer than 600 characters it is cut
+  at a sentence's end, or a word's end, when one of those is in its last half.
 - **What goes to the models.** A menu for a page sends the page's text, up to 40,000 characters at a time and at
   most 4 times, to the reader. Asking `menu` again for a page that has not changed sends nothing: the menu made
   before is given again, with its numbers. Scrolling counts as a change. A screenshot is about 2,600 tokens, a menu
@@ -211,6 +234,7 @@ rules. On Linux without a screen, add `xvfb-run`. As root, set `CARTE_TEST_CHROM
 | `src/menu.rs`, `src/model.rs` | The reader, its prompts, the check on its answers, and the rules |
 | `src/act.rs` | Mouse and keyboard |
 | `src/locator.rs` | Finding a thing by role, name or text on the page as it is now |
+| `src/pointer.rs` | Picking one node out of a page that is JSON |
 | `src/motion.rs`, `src/js/watch.js` | Measuring motion and putting it into words |
 | `src/tools.rs`, `src/mcp.rs` | What the agent sees |
 | `src/session.rs` | What the agent has been shown of each tab, and the menus kept for it |

@@ -15,6 +15,7 @@ mod model;
 mod motion;
 mod paths;
 mod pictures;
+mod pointer;
 mod session;
 mod setup;
 #[cfg(test)]

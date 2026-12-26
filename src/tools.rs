@@ -11,7 +11,7 @@ use crate::{
     motion::Recording,
     pictures,
     session::{Offered, Session},
-    snapshot::{self, Item, Page, Piece, cut},
+    snapshot::{self, Item, Page, Piece, best_end, cut},
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -96,6 +96,12 @@ pub struct Read {
     from: usize,
     #[serde(default, deserialize_with = "number")]
     tab: Option<u32>,
+    /// A JSON Pointer to one node of a page whose text is JSON; empty is the whole document.
+    #[serde(default)]
+    path: Option<String>,
+    /// The most characters to return at once, between 1,000 and 50,000.
+    #[serde(default, deserialize_with = "amount")]
+    max_chars: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +157,23 @@ pub struct Download {
 }
 
 /// Models often send numbers as text.
+/// Reads `max_chars`, which a model may send as text.
+fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let Some(text) = Option::<Value>::deserialize(d)? else {
+        return Ok(None);
+    };
+    match text {
+        Value::Number(n) => n
+            .as_u64()
+            .map(|n| Some(n as u32))
+            .ok_or_else(|| serde::de::Error::custom("max_chars is not a whole number")),
+        Value::String(s) => {
+            s.trim().parse().map(Some).map_err(|_| serde::de::Error::custom(format!("\"{s}\" is not a whole number")))
+        }
+        _ => Err(serde::de::Error::custom("max_chars is not a whole number")),
+    }
+}
+
 fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -332,7 +355,9 @@ impl Tools {
     }
 
     async fn read(&mut self, args: Read) -> Output {
-        const PIECE: usize = 12_000;
+        if args.question.is_some() && args.path.is_some() {
+            bail!("Give a question or a path, not both.");
+        }
         let tab = self.usable_tab(args.tab).await?;
         let page = self.page(tab).await?;
         if let (Some(question), Some(reader)) = (&args.question, &self.reader) {
@@ -341,19 +366,26 @@ impl Tools {
                 Err(e) => bail!("The reader model failed: {e:#}. Leave out the question to get the page's text."),
             };
         }
-        let whole = page.text();
-        let total = whole.chars().count();
-        if args.from >= total && total > 0 {
-            bail!("The page's text is only {total} characters long.");
-        }
-        let piece: String = whole.chars().skip(args.from).take(PIECE).collect();
-        let end = args.from + piece.chars().count();
-        let mut out = format!("{} ({})\n\n{piece}", page.title, page.url);
+        let whole = match &args.path {
+            Some(path) => {
+                // The text as the page holds it: the page text Carte makes collapses white space.
+                let held = self.browser.eval::<String>(tab, HELD).await?;
+                crate::pointer::node(&held, path).with_context(|| format!("path {path}"))?
+            }
+            None => page.text(),
+        };
+        // A JSON page has no title of its own, so a node's heading names the address only.
+        let heading = match &args.path {
+            Some(_) => format!("({})\n\n", page.url),
+            None => format!("{} ({})\n\n", page.title, page.url),
+        };
+        let mut out = format!("{heading}{}", piece(&whole, args.from, most(args.max_chars)?)?);
         if args.question.is_some() {
             out.insert_str(0, "No reader model is set up, so here is the text itself.\n");
         }
-        if end < total {
-            out.push_str(&format!("\n(characters {} to {end} of {total}; read on with from: {end})", args.from));
+        // A node comes back as it is, where other answers are trimmed and tidied.
+        if args.path.is_some() {
+            return Ok(vec![Content::Text(out)]);
         }
         text(out)
     }
@@ -1168,6 +1200,44 @@ struct Part {
     data: String,
 }
 
+/// How many characters one `read` returns when `max_chars` is not given.
+const PIECE: usize = 12_000;
+
+/// The most one `read` returns at once.
+const MOST: usize = 50_000;
+
+/// A JSON page's own text, as the server sent it: Chrome shows JSON in a `pre`, and so does plain text.
+const HELD: &str = "(() => { \
+    const pre = document.querySelector('pre'); \
+    return pre && /^(application|text)\\/(json|plain)$/.test(document.contentType) ? pre.textContent : (document.body?.innerText ?? ''); \
+})()";
+
+/// One piece of `whole`, from `from`: at most `most` characters, and when more
+/// remains, where to read on.
+fn piece(whole: &str, from: usize, most: usize) -> Result<String> {
+    let total = whole.chars().count();
+    if from >= total && total > 0 {
+        bail!("The text is only {total} characters long.");
+    }
+    let taken: String = whole.chars().skip(from).take(most).collect();
+    let end = from + taken.chars().count();
+    if end < total {
+        return Ok(format!("{taken}\n(characters {from} to {end} of {total}; read on with from: {end})"));
+    }
+    Ok(taken)
+}
+
+/// The size of one piece asked for, which must be between 1,000 and `MOST`.
+fn most(max_chars: Option<u32>) -> Result<usize> {
+    let Some(most) = max_chars else {
+        return Ok(PIECE);
+    };
+    if !(1_000..=MOST as u32).contains(&most) {
+        bail!("max_chars must be between 1,000 and {MOST}.");
+    }
+    Ok(most as usize)
+}
+
 fn text(out: String) -> Output {
     Ok(vec![Content::Text(out.trim().replace("\n\n(", "\n("))])
 }
@@ -1273,13 +1343,7 @@ pub(crate) fn shortened(answer: &str) -> String {
     let head: String = answer.chars().take(ANSWER).collect();
     // A whole sentence or line ends better than half a word, and a word better
     // than half a number.
-    let end = ["\n", ". "]
-        .iter()
-        .filter_map(|sep| head.rfind(sep).filter(|at| *at >= ANSWER / 2).map(|at| at + sep.len() - 1))
-        .max()
-        .or_else(|| head.rfind(' ').filter(|at| *at >= ANSWER / 2))
-        .unwrap_or(ANSWER);
-    let head: String = head.chars().take(end).collect();
+    let head = &head[..best_end(&head, ANSWER)];
     format!("{}\n(Shortened: the answer was {} characters.)", head.trim_end(), answer.chars().count())
 }
 
@@ -1405,6 +1469,8 @@ fn descriptions() -> Value {
                     "question": { "type": "string" },
                     "from": { "type": "integer", "description": "Without a question: the character to start at." },
                     "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "path": { "type": "string", "description": "On a JSON page: one node by JSON Pointer, as /files/0/name. Empty: the whole document." },
+                    "max_chars": { "type": "integer", "description": "Most to return at once, 1,000 to 50,000 (12,000 by default). Larger saves rounds but costs tokens." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1479,7 +1545,7 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fetched, Reply, chosen, reused, rules_reason, sent_on, shortened};
+    use super::{Fetched, Reply, chosen, most, piece, reused, rules_reason, sent_on, shortened};
     use reqwest::Url;
     use serde_json::Value;
     use serde_json::json;
@@ -1607,6 +1673,28 @@ mod tests {
     }
 
     #[test]
+    fn text_is_read_in_pieces_that_say_where_to_go_on() {
+        let whole: String = "字".chars().cycle().take(60_000).collect();
+        assert_eq!(piece("", 0, 12_000).unwrap(), "");
+        let first = piece(&whole, 0, 12_000).unwrap();
+        assert_eq!(
+            first.chars().count(),
+            12_000 + "\n(characters 0 to 12000 of 60000; read on with from: 12000)".chars().count()
+        );
+        assert_eq!(piece(&whole, 59_990, 12_000).unwrap().chars().count(), 10);
+        assert!(piece(&whole, 60_000, 12_000).unwrap_err().to_string().contains("only 60000 characters"));
+        assert_eq!(piece("abc", 1, 1).unwrap(), "b\n(characters 1 to 2 of 3; read on with from: 2)");
+    }
+
+    #[test]
+    fn the_size_of_a_piece_is_kept_to_its_bounds() {
+        assert_eq!(most(None).unwrap(), 12_000);
+        assert_eq!(most(Some(30_000)).unwrap(), 30_000);
+        assert!(most(Some(10)).unwrap_err().to_string().contains("between 1,000 and 50000"));
+        assert!(most(Some(500_000)).is_err());
+    }
+
+    #[test]
     fn a_long_answer_is_shortened_and_says_so() {
         assert_eq!(shortened("Short."), "Short.");
         let answer = format!("{}. {}", "x".repeat(1100), "y".repeat(1392));
@@ -1619,6 +1707,10 @@ mod tests {
         // With no sentence end, the answer stops at a word's end.
         let words = shortened(&vec!["ab"; 2000].join(" "));
         assert!(words.ends_with(" ab\n(Shortened: the answer was 5999 characters.)"), "{words}");
+        // A long text with no spaces is cut at 2,000 characters, not bytes.
+        let cjk = shortened(&"中".repeat(5000));
+        assert!(cjk.starts_with(&"中".repeat(2000)), "{cjk}");
+        assert!(cjk.ends_with("(Shortened: the answer was 5000 characters.)"));
     }
 
     #[test]
