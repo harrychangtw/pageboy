@@ -83,8 +83,10 @@ driven. **Cancel** on that bar also takes the tab back.
 | `look` | A screenshot, only when asked for: the window, the whole page, or one thing close up. Never more than 1,400 px on a side |
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists, switches and closes shared tabs |
+| `js` | Runs JavaScript in the page and returns its value as text |
+| `download` | Saves a file the page fetches with its login, in `~/Downloads/Carte/` |
 
-The seven descriptions come to about 3.5 KB, roughly 900 tokens. Printed by `cargo test sizes -- --nocapture`.
+The nine descriptions come to about 4.3 KB, roughly 1,100 tokens. Printed by `cargo test sizes -- --nocapture`.
 
 ### Checking motion without eyes
 
@@ -104,6 +106,13 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
 - **It acts as you.** In a shared tab the agent can do whatever you could, and Carte doesn't ask before it buys, sends or
   deletes. Your agent's own permission prompts are the check on that. Put sites it must never touch in `[sites] block`.
 - **Page text goes to your reader model.** Password fields are the exception: what's in them never leaves the browser.
+- **JavaScript runs as the page.** `js` runs what your agent asks for, so it can do what the page's own scripts can:
+  read what you see there, act as you, and change or send anything. Its value comes back as text, cut at 4,000
+  characters unless asked otherwise, and whatever the page's scripts do meanwhile can interfere. Carte checks
+  nothing of what is run; your agent's permission prompts are the check on it.
+- **Downloads use the tab's login.** `download` has the page fetch the file, so cookies go with it and nothing is
+  sent anywhere else. Files land in `~/Downloads/Carte/`, readable by you only, and never replace one that is
+  there. A file over the limit in `[download]` is refused, 200 MB by default.
 - **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
   the page. Its summary is still based on what the page says.
 - **What goes to the models.** A menu for a page sends the page's text, up to 40,000 characters at a time and at
@@ -120,6 +129,8 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
 ## Limits of this version
 
 - No file uploads, no dragging, and no reading of the console or network.
+- `download` gets a file only as the page itself could: a server that lets the page show a file but not read it
+  across sites (CORS) refuses, and Carte says so. One download may take at most 30 seconds per step.
 - Chrome's own pages, the Web Store and local files are off limits.
 - Very large pages are slow. A table of 2,000 rows and 6,000 buttons takes about two seconds to read, nearly all of it
   spent inside Chrome.
