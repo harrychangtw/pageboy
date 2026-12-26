@@ -52,7 +52,7 @@ Some things to keep in mind:
   count a little more or less.
 
 Pageboy's whole flow takes about 0.6 s on each small page and 3.9 s on the 2,000-row table, where the other two take
-0.8 s at most. Its times are a lower bound, measured with a stand-in reader, and they do not say which tool is fastest
+0.8 s and 1.0 s. Its times are a lower bound, measured with a stand-in reader, and they do not say which tool is fastest
 from start to finish. The timings are in [docs/benchmark.md](docs/benchmark.md).
 
 The full write-up and the benchmark scripts are kept outside this repository.
@@ -124,6 +124,8 @@ and Chrome 125 or later. macOS and Linux work; Windows isn't supported.
 
    ```sh
    claude mcp add pageboy --scope user --env PAGEBOY_READER_KEY="$PAGEBOY_READER_KEY" -- "$(which pageboy)" mcp
+   ```
+
 Pageboy was called Carte until December 2026. While `~/.pageboy` does not exist and `~/.carte` does, Pageboy uses
 `~/.carte` instead and says so when it starts. To move over, copy your settings rather than starting from the example:
 

@@ -2,8 +2,6 @@
 
 Part of "How much context it costs" in the [README](../README.md#how-much-context-it-costs); the token table is there.
 
-# How long a call takes
-
 The same three steps were timed in a later run, with Claude in Chrome left out of this table. That run used a
 Pageboy build with all 11 tools. Each figure is the median of 5 rounds, in milliseconds, as measured by the program that made the call. "First view" is two calls for Playwright MCP
 and Chrome DevTools MCP (open the page, then read it) and one call for Pageboy.

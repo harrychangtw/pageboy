@@ -7,14 +7,6 @@ The extension's icon is drawn once per size, in `extension/icon-16.svg`, `icon-3
 `tools/render-icons.sh "/path/to/Google Chrome for Testing"` renders the four PNGs with the same browser and
 ImageMagick 7 (`magick`), after a change to a drawing.
 
-The second needs Chrome for Testing or Chromium, since ordinary Chrome no longer loads extensions from the command line.
-`npx @puppeteer/browsers install chrome@stable` gets one. The models in those tests are stand-ins that follow fixed
-rules, and `search` in them asks a page of Pageboy's own, never Google.
-
-The browser runs with no window, so the tests can run while someone is using the computer. Set
-`PAGEBOY_TEST_CHROME_ARGS=--headed` to watch them in a window. Other flags are passed on to the browser, as
-`--no-sandbox` when running as root; `xvfb-run` is for Linux without a screen.
-
 GitHub Actions runs all of it on every push to `main` and on every pull request: format, Clippy, the unit tests,
 the release build and the browser tests headless, on Linux. The job stops at the first step that fails and is
 limited to 15 minutes. Its summary gives the size of the `tools/list` reply.
