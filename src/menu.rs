@@ -3,7 +3,7 @@
 use crate::{
     config,
     model::Client,
-    snapshot::{Item, Page, cut},
+    snapshot::{Item, Page, cut, cut_at_end},
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -193,7 +193,7 @@ fn unread(missing: &str, failure: &str) -> String {
     } else {
         format!("{missing} Part of this long page went unread ({reason}).")
     };
-    cut(note.trim_end(), MISSING)
+    cut_at_end(note.trim_end(), MISSING)
 }
 
 #[derive(Deserialize)]
@@ -252,9 +252,9 @@ pub(crate) fn check(answer: &str, page: &Page) -> Result<Choice> {
         .map(|(id, note)| (id, cut(&crate::snapshot::clean(&note), 80)))
         .collect();
     Ok(Choice {
-        summary: cut(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), SUMMARY),
+        summary: cut_at_end(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), SUMMARY),
         picks,
-        missing: cut(&crate::snapshot::clean(&parsed.missing.unwrap_or_default()), MISSING),
+        missing: cut_at_end(&crate::snapshot::clean(&parsed.missing.unwrap_or_default()), MISSING),
         by_rules: None,
     })
 }
@@ -271,9 +271,9 @@ pub(crate) fn merge(answers: Vec<Choice>, size: usize) -> Choice {
         (0..longest).flat_map(|n| answers.iter().filter_map(move |a| a.picks.get(n))).take(size).cloned().collect();
     let join = |f: fn(&Choice) -> &str| answers.iter().map(f).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     Choice {
-        summary: cut(&join(|a| &a.summary), SUMMARY),
+        summary: cut_at_end(&join(|a| &a.summary), SUMMARY),
         // One part lacking something says little when another part has picks.
-        missing: if picks.is_empty() { cut(&join(|a| &a.missing), MISSING) } else { String::new() },
+        missing: if picks.is_empty() { cut_at_end(&join(|a| &a.missing), MISSING) } else { String::new() },
         picks,
         by_rules: None,
     }
@@ -441,12 +441,52 @@ mod tests {
             by_rules: None,
         };
         let merged = merge((0..4).map(choice).collect(), 12);
-        assert_eq!(merged.summary.chars().count(), 601, "600 characters and the ellipsis");
+        assert_eq!(merged.summary.chars().count(), 599, "at most 600 characters, then the ellipsis");
         assert!(merged.summary.starts_with("Part 0. sss"));
         // With picks, the parts' notes on what is missing are left out, as before.
         assert!(merged.missing.is_empty());
         let none = merge((0..4).map(choice).collect(), 0);
         assert_eq!(none.missing.chars().count(), 201);
+    }
+
+    /// Words with a sentence end ("lorem. lorem") at character `stop`.
+    fn sentence(len: usize, stop: usize) -> String {
+        let mut text: String = std::iter::repeat_n("lorem", len / 5 + 2).collect::<Vec<_>>().join(" ");
+        text.truncate(len);
+        text.replace_range(stop - 1..stop + 1, ". ");
+        text
+    }
+
+    /// A reader's answer that holds a choice's summary and note.
+    fn json(c: &Choice) -> String {
+        serde_json::json!({ "summary": c.summary, "picks": [], "missing": c.missing }).to_string()
+    }
+
+    #[test]
+    fn a_cut_summary_and_note_end_at_a_sentence_or_word() {
+        // A sentence ends in the last half: the summary stops there.
+        let late = Choice { summary: sentence(700, 550), missing: String::new(), ..Default::default() };
+        let choice = check(&json(&late), &Page::default()).expect("parsed");
+        let text = sentence(700, 550);
+        assert_eq!(choice.summary, format!("{}…", text.chars().take(550).collect::<String>()));
+        // The last sentence ends too early to be worth losing the rest: a word's end.
+        let early = Choice { summary: sentence(700, 100), ..Default::default() };
+        let choice = check(&json(&early), &Page::default()).expect("parsed");
+        assert!(choice.summary.chars().count() <= 601, "{}", choice.summary);
+        assert!(choice.summary.ends_with("lorem…"), "{}", choice.summary);
+        // The note on what is missing, in both cases.
+        let late = Choice { missing: sentence(300, 150), ..Default::default() };
+        let choice = check(&json(&late), &Page::default()).expect("parsed");
+        let text = sentence(300, 150);
+        assert_eq!(choice.missing, format!("{}…", text.chars().take(150).collect::<String>()));
+        let early = Choice { missing: sentence(300, 20), ..Default::default() };
+        let choice = check(&json(&early), &Page::default()).expect("parsed");
+        assert!(choice.missing.chars().count() <= 201, "{}", choice.missing);
+        assert!(choice.missing.ends_with("lorem…"), "{}", choice.missing);
+        // Merged parts are cut the same way.
+        let parts = (0..2).map(|_| Choice { summary: sentence(400, 320), ..Default::default() }).collect();
+        let text = sentence(400, 320);
+        assert_eq!(merge(parts, 0).summary, format!("{}…", text.chars().take(320).collect::<String>()));
     }
 
     #[test]

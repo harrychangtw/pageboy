@@ -1007,3 +1007,25 @@ pub fn cut(text: &str, limit: usize) -> String {
         None => text.to_owned(),
     }
 }
+
+/// `cut`, but what is cut ends at a sentence or line's end, or at a word's end
+/// when no sentence ends late enough.
+pub fn cut_at_end(text: &str, limit: usize) -> String {
+    let Some((at, _)) = text.char_indices().nth(limit) else {
+        return text.to_owned();
+    };
+    let head = &text[..at];
+    format!("{}…", head[..best_end(head, limit)].trim_end())
+}
+
+/// Where text longer than `limit` characters ends best once cut to fit: after a
+/// sentence or line that ends in the last half, else after a word that does,
+/// else at the limit, which can leave half a word.
+pub fn best_end(head: &str, limit: usize) -> usize {
+    ["\n", ". "]
+        .iter()
+        .filter_map(|sep| head.rfind(sep).filter(|at| *at >= limit / 2).map(|at| at + sep.len() - 1))
+        .max()
+        .or_else(|| head.rfind(' ').filter(|at| *at >= limit / 2))
+        .unwrap_or(limit)
+}
