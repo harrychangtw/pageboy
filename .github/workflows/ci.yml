@@ -30,7 +30,7 @@ jobs:
       - name: Rust, stable
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
-          rustup component add rustfmt clippy
+          rustup component add --toolchain stable rustfmt clippy
 
       - name: Format
         run: cargo fmt --check
@@ -47,7 +47,7 @@ jobs:
       # Ordinary Chrome no longer loads an extension from the command line.
       - name: Chrome for Testing
         run: |
-          path="$(npx --yes @puppeteer/browsers@3.3.3 install chrome@stable --path "$RUNNER_TEMP/chrome" | tail -n 1)"
+          path="$(npx --yes @puppeteer/browsers@3.3.3 install chrome@stable --path "$RUNNER_TEMP/chrome" --format '{{path}}' | tail -n 1)"
           test -x "$path"
           echo "CHROME=$path" >> "$GITHUB_ENV"
 
