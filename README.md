@@ -32,9 +32,10 @@ Claude Code ──MCP──▶ pageboy ──socket──▶ pageboy (started by
   numbers, and names on the menu come from Chrome, so it can't mislabel or invent a button. Without a reader, or when it
   fails, plain rules make the menu, and the menu says so.
 
-## Set up on a Mac
+## Set up
 
-You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
+You need Rust 1.88 or later ([rustup.rs](https://rustup.rs)) and Chrome 125 or later. macOS and Linux work; Windows isn't
+supported.
 
 1. Build it and tell Chrome about it, from this folder:
 
@@ -42,6 +43,9 @@ You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
    cargo install --path .
    pageboy install
    ```
+
+   `cargo install` builds the program and copies it into `~/.cargo/bin`, which should be on your `PATH`. To build it
+   without installing it, run `cargo build --release` and use `target/release/pageboy` in the steps below.
 
 2. Open `chrome://extensions`, switch on **Developer mode**, press **Load unpacked** and choose the `extension` folder.
 
@@ -65,8 +69,6 @@ You need Rust ([rustup.rs](https://rustup.rs)) and Chrome 125 or later.
    ```sh
    claude mcp add pageboy --scope user --env PAGEBOY_READER_KEY="$PAGEBOY_READER_KEY" -- "$(which pageboy)" mcp
    ```
-
-Linux works the same way. Windows isn't supported yet.
 
 Pageboy was called Carte until December 2026. It keeps its settings in `~/.pageboy`. While that folder does not exist and
 `~/.carte` does, Pageboy uses `~/.carte` instead and says so when it starts; nothing in it is moved, copied or deleted. To
@@ -98,7 +100,7 @@ driven. **Cancel** on that bar also takes the tab back.
 | `tabs` | Lists the shared tabs, and switches to or closes one |
 | `js` | Runs JavaScript in the page, as the user, and returns its value as text |
 | `download` | Saves a file the page fetches with its login, in `~/Downloads/Pageboy/` |
-| `upload` | Puts files from this Mac on a page's file field, as if picked by hand |
+| `upload` | Puts files from your computer on a page's file field, as if picked by hand |
 | `search` | Asks Google's AI mode, and returns the answer with up to ten sources |
 
 The eleven descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its arguments; the longer explanations are in this README. Printed by `cargo test sizes -- --nocapture`.
@@ -195,14 +197,14 @@ before.
 
 ### Uploading files
 
-`upload` puts files from this Mac on a page's file field, as if you had picked them in the file dialog:
+`upload` puts files from your computer on a page's file field, as if you had picked them in the file dialog:
 
 ```
 agent → upload  {"files": ["/Users/me/Documents/cv.pdf"], "pick": 4}
       ← Attached cv.pdf (48.2 KB) to file field label "Curriculum vitae".
 ```
 
-- `files` holds full paths on this Mac. A path that starts with `~/` means the home folder. A path that is not full,
+- `files` holds full paths on your computer. A path that starts with `~/` means the home folder. A path that is not full,
   is not there, is a folder or can't be read is refused, and nothing reaches the page.
 - `pick` is the menu number of the file field. When the field isn't drawn, as most pages draw their own button
   instead, its label is on the menu and stands for it. A locator works too, with the role `file field` and its name.
@@ -260,7 +262,7 @@ Some things to keep in mind:
 - Nothing was submitted on the form, because a required field was left empty.
 - The counts come from one tokenizer (`o200k_base`), not from Claude's, so they are approximations. No model reasoning is
   counted.
-- Measured on 2026-12-26 with Pageboy at commit `0b9e5ad`, before `upload` and `search` were added, against
+- Measured on 2026-12-26 with a Pageboy built before `upload` and `search` were added, against
   Playwright MCP 0.0.88 and Chrome DevTools MCP 1.17.0, and with Pageboy set not to send screenshots. A client that
   serializes tool definitions or results differently will count a little more or less.
 
@@ -357,6 +359,13 @@ Everything here was written for this project. These were read about first:
 [Open Claude in Chrome](https://github.com/noemica-io/open-claude-in-chrome), for having Chrome start the native program
 so that several agents can share one browser, and [chromewright](https://github.com/bnomei/chromewright), for tying
 what an agent may point at to the page it was shown.
+
+## Problems and ideas
+
+Open an issue at [github.com/harrychangtw/pageboy/issues](https://github.com/harrychangtw/pageboy/issues). For a problem, say which
+system and version of Chrome you have, what you asked for and what Pageboy answered. A web address that shows the
+problem helps, and so does a page of your own that shows it, which can then be served from a local address. Please don't post addresses or
+page text you want kept private.
 
 ## Licence
 
