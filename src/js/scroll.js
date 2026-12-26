@@ -9,10 +9,16 @@ function (sign, kind, n) {
     return y === "auto" || y === "scroll";
   };
   let box = null;
-  for (let e = up(this); e; e = up(e)) if (fits(e)) { box = e; break; }
+  // The area found before, as the element this is called on may have been redrawn since.
+  const kept = kind === "none" && window.__carteArea;
+  if (kept?.isConnected) box = kept;
+  if (!box) for (let e = up(this); e; e = up(e)) if (fits(e)) { box = e; break; }
   const root = document.scrollingElement;
   if (!box && fits(root)) box = root;
-  if (!box) return { why: "nothing", top: 0, most: 0, row: 0, rows: 0, first: null, last: null };
+  if (kind === "none") delete window.__carteArea;
+  else window.__carteArea = box;
+  if (!box) delete window.__carteArea;
+  if (!box) return { why: "nothing", before: null, top: 0, height: 0, most: 0, row: 0, rows: 0, first: null, last: null };
 
   // The rows are the first lot of alike children at the top of the area, two or more.
   let list = box, kids = [];
@@ -29,8 +35,9 @@ function (sign, kind, n) {
   const heights = kids.map((k) => k.getBoundingClientRect().height).sort((a, b) => a - b);
   const row = heights.length ? heights[heights.length >> 1] : 20;
 
+  let before = null;
   if (kind !== "none") {
-    const before = box.scrollTop;
+    before = box.scrollTop;
     // An area set to scroll smoothly would still be on its way when this is read.
     const style = box.style.scrollBehavior;
     box.style.scrollBehavior = "auto";
@@ -57,12 +64,12 @@ function (sign, kind, n) {
   };
   return {
     why: null,
+    before,
     box: box === root ? null : describe(box),
     top: box.scrollTop,
     height: box.clientHeight,
     most: box.scrollHeight - box.clientHeight,
     row,
-    rows: kids.length,
     first,
     last,
   };

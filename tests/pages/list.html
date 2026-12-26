@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Inbox</title><style>
+body{margin:20px;font:16px sans-serif} #inbox{height:240px;overflow-y:auto;border:1px solid #888} #list{position:relative}
+.row{position:absolute;left:0;width:100%;height:40px;border:0;border-bottom:1px solid #ddd;text-align:left;font:inherit;background:none}
+</style></head><body>
+<h1>Inbox</h1><button id="reload">Reload</button><button id="archive">Archive</button>
+<div id="inbox" aria-label="Messages"><div id="list"></div></div><p id="opened">Nothing opened</p>
+<script>
+// A list that keeps only the rows near the viewport in the page, as long lists often do.
+const subjects = ["Team lunch", "Invoice 42", "Printer", "Holiday photos", "Server down", "Lunch order", "Train tickets", "Garden table"];
+const ROW = 40, ROWS = 100, SHOWN = 6, SPARE = 3;
+const name = (n) => `Mail ${n}: ${subjects[n % 8]}`;
+list.style.height = ROWS * ROW + "px";
+const draw = () => {
+  const first = Math.max(0, Math.floor(inbox.scrollTop / ROW) - SPARE);
+  const last = Math.min(ROWS, first + SHOWN + 2 * SPARE);
+  list.replaceChildren(...Array.from({ length: last - first }, (_, i) => {
+    const n = first + i + 1;
+    const row = document.createElement("button");
+    row.className = "row";
+    row.style.top = (n - 1) * ROW + "px";
+    row.textContent = name(n);
+    row.onclick = () => (opened.textContent = `Opened Mail ${n}`);
+    return row;
+  }));
+};
+inbox.onscroll = draw;
+reload.onclick = draw;
+archive.onclick = () => (opened.textContent = "Archived");
+draw();
+</script></body></html>

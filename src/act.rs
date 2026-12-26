@@ -63,17 +63,37 @@ impl<'a> Element<'a> {
             any_area: Option<bool>,
         }
         let object = json!({ "objectId": self.object });
+        let look = || async {
+            let _ = self.browser.run(self.tab, self.session, "DOM.scrollIntoViewIfNeeded", object.clone()).await;
+            let aim: Aim = self.call(include_str!("js/aim.js"), &[]).await?;
+            Ok::<_, anyhow::Error>(match (aim.x, aim.y) {
+                (Some(x), Some(y)) => {
+                    let (dx, dy) = self.frame_offset().await?;
+                    (Some((x + dx, y + dy)), aim)
+                }
+                _ => (None, aim),
+            })
+        };
         let mut last = None;
+        let mut point = None;
         // An animation may still be carrying it into place, so look more than once.
         for wait in [0, 120, 300, 600] {
             tokio::time::sleep(Duration::from_millis(wait)).await;
-            let _ = self.browser.run(self.tab, self.session, "DOM.scrollIntoViewIfNeeded", object.clone()).await;
-            let aim: Aim = self.call(include_str!("js/aim.js"), &[]).await?;
-            if let (Some(x), Some(y)) = (aim.x, aim.y) {
-                let (dx, dy) = self.frame_offset().await?;
-                return Ok((x + dx, y + dy));
+            let (found, aim) = look().await?;
+            let Some(found) = found else {
+                last = Some(aim);
+                continue;
+            };
+            // A list may still be scrolling the element into place: the point is good only if it
+            // reads the same twice. If it never settles, the last point is used as before.
+            point = Some(found);
+            let settled = wait > 0 || look().await?.0.is_some_and(|again| Self::near(again, found));
+            if settled {
+                return Ok(found);
             }
-            last = Some(aim);
+        }
+        if let Some(point) = point {
+            return Ok(point);
         }
         match last {
             Some(Aim { covering: Some(what), .. }) => {
@@ -82,6 +102,10 @@ impl<'a> Element<'a> {
             Some(Aim { any_area: Some(true), .. }) => bail!("it is outside the window and can't be scrolled to."),
             _ => bail!("it has no visible area right now. It may be inside something closed."),
         }
+    }
+
+    fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5
     }
 
     /// The element's place in the document: left, top, width and height.
@@ -278,6 +302,7 @@ impl Way {
         let way = if self.sign > 0.0 { "down" } else { "up" };
         match self.how {
             How::Screen => way.into(),
+            How::Rows(1) => format!("{way} 1 row"),
             How::Rows(n) => format!("{way} {n} rows"),
             How::Edge if self.sign > 0.0 => "bottom".into(),
             How::Edge => "top".into(),
@@ -287,7 +312,7 @@ impl Way {
     /// What a scroll by this way came to.
     pub fn describe(&self, was: &Scrolled, now: &Scrolled) -> String {
         let area = now.area();
-        let moved = now.top - was.top;
+        let moved = now.top - was.before.unwrap_or(was.top);
         if moved.abs() < 1.0 {
             return if self.how == How::Edge {
                 let end = if self.sign > 0.0 { "bottom" } else { "top" };
@@ -310,15 +335,13 @@ impl Way {
             };
         }
         let how = match self.how {
-            How::Rows(_) => format!(" ({n} rows at {row:.0} px)", n = self.rows(), row = now.row),
+            How::Rows(n) => format!(" ({n} {} at {row:.0} px)", if n == 1 { "row" } else { "rows" }, row = now.row),
             _ => String::new(),
         };
-        let mut out = format!("Scrolled {} in {area}: {moved:.0} px down{how}.", self.said());
-        if let (Some((first, a)), Some((last, b))) = (&now.first, &now.last) {
-            out.push_str(&format!(
-                " Rows {first} to {last} of {rows} are in view, from \"{a}\" to \"{b}\".",
-                rows = now.rows
-            ));
+        let (way, far) = if moved < 0.0 { ("up", -moved) } else { ("down", moved) };
+        let mut out = format!("Scrolled {} in {area}: {far:.0} px {way}{how}.", self.said());
+        if let (Some((_, a)), Some((_, b))) = (&now.first, &now.last) {
+            out.push_str(&format!(" In view: \"{a}\" to \"{b}\"."));
         } else {
             let seen = ((now.top + now.height) / (now.most + now.height).max(1.0) * 100.0).min(100.0);
             out.push_str(&format!(" It now sits {seen:.0}% of the way down."));
@@ -334,17 +357,18 @@ impl Scrolled {
 }
 
 /// What `scroll.js` hands back.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scrolled {
     /// Why nothing can be scrolled, when nothing can.
     pub why: Option<String>,
     box_: Option<String>,
+    /// Where the area was before it was scrolled, in the call that scrolled it.
+    before: Option<f64>,
     top: f64,
     most: f64,
     height: f64,
     pub row: f64,
-    pub rows: usize,
     first: Option<(usize, String)>,
     last: Option<(usize, String)>,
 }
@@ -501,18 +525,18 @@ mod tests {
         let scrolled = |top: f64, first: Option<usize>, last: Option<usize>| Scrolled {
             why: None,
             box_: Some("ul#inbox".into()),
+            before: None,
             top,
             most: 2_000.0,
             height: 300.0,
             row: 40.0,
-            rows: 100,
             first: first.map(|n| (n, format!("Mail {n}"))),
             last: last.map(|n| (n, format!("Mail {n}"))),
         };
         let way = Way::parse("down 5").unwrap();
         assert_eq!(
             way.describe(&scrolled(0.0, Some(1), Some(7)), &scrolled(200.0, Some(6), Some(12))),
-            "Scrolled down 5 rows in ul#inbox: 200 px down (5 rows at 40 px). Rows 6 to 12 of 100 are in view, from \"Mail 6\" to \"Mail 12\"."
+            "Scrolled down 5 rows in ul#inbox: 200 px down (5 rows at 40 px). In view: \"Mail 6\" to \"Mail 12\"."
         );
         assert_eq!(
             Way::parse("bottom").unwrap().describe(&scrolled(0.0, None, None), &scrolled(2_000.0, None, None)),

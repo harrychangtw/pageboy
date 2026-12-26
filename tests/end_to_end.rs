@@ -625,3 +625,78 @@ fn scripts_and_downloads() {
     let files: Vec<_> = fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files.len(), 2, "{files:?}");
 }
+
+#[test]
+#[ignore = "needs a browser"]
+fn locators_and_scrolling() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("list.html"), "goal": "read the mail" }));
+    assert_has!(menu, "Mail 1: Invoice 42", "Mail 12: Server down");
+
+    let reload = agent.find("Reload");
+    let redrawn = agent.call(
+        "act",
+        json!({ "steps": [
+            { "pick": reload },
+            { "locator": { "role": "button", "name": "Mail 8: Team lunch" } },
+        ] }),
+    );
+    assert_has!(redrawn, "Clicked button \"Mail 8: Team lunch\"", "Opened Mail 8");
+    let typed =
+        agent.call("act", json!({ "steps": [{ "locator": { "text": "Reload" }, "do": "press", "text": "Enter" }] }));
+    assert_has!(typed, "Pressed Enter");
+
+    // Too many or none: say what is close, with menu numbers, and never guess.
+    // A part found in more than one of the rows that are on the page names none of them: no guess.
+    let many = agent.fails("act", json!({ "steps": [{ "locator": { "text": "Mail 1" } }] }));
+    assert_has!(many, "things match text \"Mail 1\", so one must be named more closely", "button \"Mail 10:");
+    let none = agent.fails("act", json!({ "steps": [{ "locator": { "name": "Mail 500" } }] }));
+    assert_has!(none, "Nothing on the page matches", "Closest:");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "locator": {} }] })), "needs a role, a name or a text");
+    assert_has!(agent.fails("act", json!({ "steps": [{ "pick": 1, "locator": { "text": "x" } }] })), "not both");
+
+    // Two screens down the list, then a row that was not on the page before.
+    let at = |locator: &str, text: &str| json!({ "locator": { "text": locator }, "do": "scroll", "text": text });
+    let down = agent.call("act", json!({ "steps": [at("Mail 2:", "top"), at("Mail 2:", "down 2 screens")] }));
+    println!("--- two screens: {down}");
+    assert_has!(down, "Scrolled down in div#inbox", "px down");
+    let later = agent.call("act", json!({ "steps": [{ "locator": { "name": "Mail 11: Holiday photos" } }] }));
+    assert_has!(later, "button \"Mail 11: Holiday photos\"", "Opened Mail 11");
+
+    // To the end, where the last rows are only once it has scrolled.
+    let bottom = agent.call(
+        "act",
+        json!({ "steps": [
+            at("Mail 11", "bottom"),
+            { "locator": { "role": "button", "text": "Mail 97: " } },
+        ] }),
+    );
+    assert_has!(bottom, "Scrolled bottom in div#inbox", "button \"Mail 97:", "Opened Mail 97");
+    let again = agent.call("act", json!({ "steps": [at("Mail 97", "bottom")] }));
+    assert_has!(again, "already at its bottom");
+
+    // Rows, counted from the top, and a step back up.
+    let rows = agent.call(
+        "act",
+        json!({ "steps": [
+            at("Mail 97", "top"),
+            { "locator": { "text": "Mail 3:" }, "do": "scroll", "text": "down 3 rows" },
+            { "locator": { "text": "Mail 4:" }, "do": "scroll", "text": "up 1" },
+        ] }),
+    );
+    assert_has!(
+        rows,
+        "Scrolled down 3 rows in div#inbox",
+        "120 px down (3 rows at 40 px)",
+        "Scrolled up 1 row in div#inbox",
+        "40 px up"
+    );
+    assert_has!(agent.fails("act", json!({ "steps": [at("Mail 3:", "sideways")] })), "scroll goes");
+    assert_has!(agent.fails("act", json!({ "steps": [at("Mail 3:", "down 0")] })), "by 0 moves nothing");
+
+    // Something outside any list: nothing around it scrolls, and the page does not either.
+    let stuck =
+        agent.fails("act", json!({ "steps": [{ "locator": { "name": "Archive" }, "do": "scroll", "text": "down" }] }));
+    assert_has!(stuck, "Archive\" sits in nothing that scrolls", "the page does not scroll either");
+}

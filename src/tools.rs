@@ -723,53 +723,78 @@ impl Tools {
                 let (again, offered) = self.element_key(tab, pick).await?;
                 (again, Found { key: offered.key, role: offered.role, name: offered.name, pick: Some(pick) })
             }
-            Target::Locator(locator) => (false, self.locate(tab, &locator).await?),
+            Target::Locator(ref locator) => (false, self.locate(tab, locator).await?),
         };
         let browser = self.browser.clone();
-        let label = found.label();
-        let element = Element::find(&browser, tab, &found.key)
-            .await
-            .map_err(|_| anyhow::anyhow!("{label} is no longer on the page. Call menu for a new one."))?;
-        let blocked = || format!("{label} can't be used");
-        if action != Action::Scroll && element.disabled().await? {
-            bail!("{label} is disabled.");
-        }
-        let mut said = match action {
-            Action::Select => {
-                let label = words.context("select needs the option's label as text")?;
-                let chosen = element.choose(label).await.with_context(blocked)?;
-                format!("Chose \"{chosen}\" in {label}.")
-            }
-            Action::Type => {
-                let typed = words.context("type needs text")?;
-                let held = element.fill(typed).await.with_context(blocked)?;
-                if found.role == "password field" {
-                    format!("Typed {} characters into {label}.", typed.chars().count())
-                } else if held.trim() == typed.trim() {
-                    format!("Typed \"{}\" into {label}.", cut(typed, 80))
-                } else {
-                    format!("Typed into {label}, which now holds \"{}\".", cut(&held, 100))
+        let (mut found_again, mut found) = (found_again, found);
+        let mut said = String::new();
+        for attempt in 0..3 {
+            let label = found.label();
+            let outcome: Result<String> = async {
+                let element = Element::find(&browser, tab, &found.key)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("{label} is no longer on the page. Call menu for a new one."))?;
+                let blocked = || format!("{label} can't be used");
+                if action != Action::Scroll && element.disabled().await? {
+                    bail!("{label} is disabled.");
                 }
-            }
-            _ => {
-                let at = element.aim().await.with_context(blocked)?;
-                let (work, said) = match action {
-                    Action::Hover => (None, "Hovering over"),
-                    Action::Scroll => (None, "Scrolled to"),
-                    Action::DoubleClick => (Some(Mouse::DoubleClick), "Double-clicked"),
-                    Action::RightClick => (Some(Mouse::RightClick), "Right-clicked"),
-                    _ => (Some(Mouse::Click), "Clicked"),
-                };
-                match work {
-                    Some(how) => {
-                        browser.unless_dialog(tab, act::click(&browser, tab, at, how)).await?;
+                Ok(match action {
+                    Action::Select => {
+                        let label = words.context("select needs the option's label as text")?;
+                        let chosen = element.choose(label).await.with_context(blocked)?;
+                        format!("Chose \"{chosen}\" in {label}.")
                     }
-                    None if action == Action::Hover => act::hover(&browser, tab, at).await?,
-                    None => {}
-                }
-                format!("{said} {label}.")
+                    Action::Type => {
+                        let typed = words.context("type needs text")?;
+                        let held = element.fill(typed).await.with_context(blocked)?;
+                        if found.role == "password field" {
+                            format!("Typed {} characters into {label}.", typed.chars().count())
+                        } else if held.trim() == typed.trim() {
+                            format!("Typed \"{}\" into {label}.", cut(typed, 80))
+                        } else {
+                            format!("Typed into {label}, which now holds \"{}\".", cut(&held, 100))
+                        }
+                    }
+                    _ => {
+                        let at = element.aim().await.with_context(blocked)?;
+                        let (work, said) = match action {
+                            Action::Hover => (None, "Hovering over"),
+                            Action::Scroll => (None, "Scrolled to"),
+                            Action::DoubleClick => (Some(Mouse::DoubleClick), "Double-clicked"),
+                            Action::RightClick => (Some(Mouse::RightClick), "Right-clicked"),
+                            _ => (Some(Mouse::Click), "Clicked"),
+                        };
+                        match work {
+                            Some(how) => {
+                                browser.unless_dialog(tab, act::click(&browser, tab, at, how)).await?;
+                            }
+                            None if action == Action::Hover => act::hover(&browser, tab, at).await?,
+                            None => {}
+                        }
+                        format!("{said} {label}.")
+                    }
+                })
             }
-        };
+            .await;
+            let Err(e) = outcome else {
+                said = outcome.unwrap();
+                break;
+            };
+            // Only a locator finds a thing again, and only when the thing itself was replaced, not when the page
+            // refuses it.
+            let Target::Locator(locator) = &target else {
+                return Err(e);
+            };
+            if attempt == 2 || Element::find(&browser, tab, &found.key).await.is_ok() {
+                return Err(e);
+            }
+            // Gone for good: say what went wrong first.
+            found = self.locate(tab, locator).await.map_err(|_| e)?;
+            found_again = true;
+        }
+        if said.is_empty() {
+            bail!("{} is no longer on the page. It kept being redrawn.", found.label());
+        }
         if found_again {
             said.push_str(" (The page had redrawn it, and only one thing there matched.)");
         }
@@ -849,10 +874,14 @@ impl Tools {
                 false => bail!("{said}, and the page does not scroll either."),
             };
         }
-        element.scroll(way).await?;
+        let was = element.scroll(way).await?;
         // A list that draws only what is in view needs a moment to draw what scrolled in.
         tokio::time::sleep(Duration::from_millis(350)).await;
-        let now = element.scrolled().await?;
+        // The rows seen now come from the area itself, as the row this scrolled from may be redrawn.
+        let now = match element.scrolled().await {
+            Ok(now) => now,
+            Err(_) => was.clone(),
+        };
         Ok(way.describe(&was, &now))
     }
 
