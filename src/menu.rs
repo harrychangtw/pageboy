@@ -21,6 +21,11 @@ pub struct Choice {
     pub by_rules: Option<String>,
 }
 
+/// The most a summary, and a note on what the page lacks, may be. The same for
+/// one reader's answer and for several joined.
+const SUMMARY: usize = 600;
+const MISSING: usize = 200;
+
 const READER: &str = "\
 You read a web page for another agent, which cannot see it. From your answer alone it decides what to do next.
 
@@ -102,7 +107,7 @@ pub async fn choose(
     }
     let mut choice = merge(answers, settings.size);
     if let Some(failure) = failure {
-        choice.missing = format!("{} Part of this long page went unread ({failure}).", choice.missing);
+        choice.missing = unread(&choice.missing, &failure);
     }
     if choice.picks.is_empty() && choice.missing.is_empty() && look_for.is_none() {
         choice.picks = by_rules(page, settings.size, wanted, "").picks;
@@ -153,25 +158,37 @@ async fn join_all<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output>
     running.into_iter().filter_map(|(_, out)| out).collect()
 }
 
-/// Splits an outline at line ends into parts that fit one request each. What
-/// doesn't fit in the allowed number of parts is dropped, and said to be.
+/// Splits an outline at line ends into parts that fit one request each, counted
+/// in characters as `page_chars` is. What doesn't fit in the allowed number of
+/// parts is dropped, and said to be.
 fn split(lines: Vec<String>, settings: &config::Menu) -> Vec<String> {
-    let mut parts = vec![String::new()];
+    // Each part with its length in characters.
+    let mut parts: Vec<(String, usize)> = vec![(String::new(), 0)];
     for (n, line) in lines.iter().enumerate() {
-        let last = parts.last_mut().expect("there is always one part");
-        if !last.is_empty() && last.len() + line.len() > settings.page_chars {
+        let length = line.chars().count();
+        if !parts.last().expect("there is always one part").0.is_empty()
+            && parts.last().expect("there is always one part").1 + length > settings.page_chars
+        {
             if parts.len() == settings.max_parts {
-                let last = parts.last_mut().expect("there is always one part");
+                let last = &mut parts.last_mut().expect("there is always one part").0;
                 last.push_str(&format!("(the page goes on for {} more lines, not shown)", lines.len() - n));
                 break;
             }
-            parts.push(String::new());
+            parts.push((String::new(), 0));
         }
-        let last = parts.last_mut().expect("there is always one part");
+        let (last, used) = parts.last_mut().expect("there is always one part");
         last.push_str(line);
         last.push('\n');
+        *used += length;
     }
-    parts
+    parts.into_iter().map(|(part, _)| part).collect()
+}
+
+/// What is left to say when some parts of a long page could not be read, within
+/// the limit on such notes.
+fn unread(missing: &str, failure: &str) -> String {
+    let reason = crate::tools::rules_reason(failure);
+    cut(format!("Part of this long page went unread ({reason}). {missing}").trim_end(), MISSING)
 }
 
 #[derive(Deserialize)]
@@ -230,9 +247,9 @@ pub(crate) fn check(answer: &str, page: &Page) -> Result<Choice> {
         .map(|(id, note)| (id, cut(&crate::snapshot::clean(&note), 80)))
         .collect();
     Ok(Choice {
-        summary: cut(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), 600),
+        summary: cut(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), SUMMARY),
         picks,
-        missing: cut(&crate::snapshot::clean(&parsed.missing.unwrap_or_default()), 200),
+        missing: cut(&crate::snapshot::clean(&parsed.missing.unwrap_or_default()), MISSING),
         by_rules: None,
     })
 }
@@ -249,9 +266,9 @@ pub(crate) fn merge(answers: Vec<Choice>, size: usize) -> Choice {
         (0..longest).flat_map(|n| answers.iter().filter_map(move |a| a.picks.get(n))).take(size).cloned().collect();
     let join = |f: fn(&Choice) -> &str| answers.iter().map(f).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     Choice {
-        summary: join(|a| &a.summary),
+        summary: cut(&join(|a| &a.summary), SUMMARY),
         // One part lacking something says little when another part has picks.
-        missing: if picks.is_empty() { join(|a| &a.missing) } else { String::new() },
+        missing: if picks.is_empty() { cut(&join(|a| &a.missing), MISSING) } else { String::new() },
         picks,
         by_rules: None,
     }
@@ -408,5 +425,46 @@ mod tests {
             |ids: &[usize]| Choice { picks: ids.iter().map(|&i| (i, String::new())).collect(), ..Default::default() };
         let merged = merge(vec![choice(&[1, 2, 3]), choice(&[7]), choice(&[8, 9])], 4);
         assert_eq!(merged.picks.iter().map(|p| p.0).collect::<Vec<_>>(), [1, 7, 8, 2]);
+    }
+
+    #[test]
+    fn merged_answers_are_cut_to_one_answers_limits() {
+        let choice = |n: usize| Choice {
+            picks: vec![(n, String::new())],
+            summary: format!("Part {n}. {}", "s".repeat(590)),
+            missing: "m".repeat(200),
+            by_rules: None,
+        };
+        let merged = merge((0..4).map(choice).collect(), 12);
+        assert_eq!(merged.summary.chars().count(), 601, "600 characters and the ellipsis");
+        assert!(merged.summary.starts_with("Part 0. sss"));
+        // With picks, the parts' notes on what is missing are left out, as before.
+        assert!(merged.missing.is_empty());
+        let none = merge((0..4).map(choice).collect(), 0);
+        assert_eq!(none.missing.chars().count(), 201);
+    }
+
+    #[test]
+    fn an_unread_part_is_said_in_short() {
+        let short = unread("", "the reader failed: it timed out");
+        assert_eq!(short, "Part of this long page went unread (the reader failed: it timed out).");
+        let long = unread(&"m".repeat(200), &format!("the reader failed: {}\nmore", "x".repeat(300)));
+        assert_eq!(long.chars().count(), 201);
+        assert!(long.ends_with('…'));
+        assert!(long.starts_with("Part of this long page went unread (the reader failed: xxx"));
+    }
+
+    #[test]
+    fn a_part_is_measured_in_characters_not_bytes() {
+        let settings = config::Menu { size: 5, page_chars: 300, max_parts: 2 };
+        let line = |n: usize| "訂".repeat(n);
+        let whole = split(vec![line(150), line(150)], &settings);
+        assert_eq!(whole.len(), 1, "300 CJK characters fit one part of 300");
+        assert_eq!(whole[0].matches('訂').count(), 300);
+        let split_up = split(vec![line(300), line(10)], &settings);
+        assert_eq!(split_up.len(), 2, "a line is never cut in two");
+        let kept = split(vec![line(100); 7], &settings);
+        assert_eq!(kept.len(), 2);
+        assert!(kept[1].ends_with("more lines, not shown)"), "{}", kept[1]);
     }
 }

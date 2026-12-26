@@ -4,7 +4,10 @@
 //!
 //! The numbers are printed by `cargo test sizes -- --nocapture`.
 
-const TOOL_LIST: usize = 5000;
+/// A little above what is measured today. `tools/list` is sent with every request the agent makes.
+const TOOL_LIST: usize = 3700;
+const MENU: usize = 1900;
+const FOOTER: usize = 200;
 
 use crate::{
     menu::{self, Choice},
@@ -75,15 +78,18 @@ fn menus() {
     let page = page(300);
     let one = menu(&page, &choice(&"s".repeat(600), &"m".repeat(200), &[0, 1, 2], None));
     println!("menu, one reader answer, 3 picks {one} bytes");
+    assert!(one <= MENU, "the largest menu grew");
 
     let parts = (0..4).map(|n| choice(&format!("{}{n}", "s".repeat(600)), &"m".repeat(200), &[n], None)).collect();
     let merged = menu::merge(parts, 12);
     let merged = menu(&page, &merged);
     println!("menu, 4 parts merged {merged} bytes");
+    assert!(merged <= MENU, "a merged menu is no larger than one answer's");
 
     let failure = "the reader failed: https://example.test/v1/chat/completions answered 400 Bad Request: ".to_owned()
         + &"{\"error\":{\"message\":\"context_length_exceeded: the page is too long for this model\"}}".repeat(4)
         + "\nCaused by:\n  a second line that says more";
     let footer = format!("\n(picked by simple rules, as {})", tools::rules_reason(&failure));
     println!("menu footer, reader failure {} bytes", bytes(&footer));
+    assert!(bytes(&footer) <= FOOTER, "the footer grew");
 }

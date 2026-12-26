@@ -1001,7 +1001,12 @@ fn words(page: &Page, line: &snapshot::Line) -> String {
 
 /// Why simple rules made the menu: the first line, kept short.
 pub(crate) fn rules_reason(why: &str) -> String {
-    why.to_owned()
+    let first = why.lines().next().unwrap_or_default();
+    let mut reason = cut(first, 120);
+    if first.len() < why.trim_end().len() && !reason.ends_with('…') {
+        reason.push('…');
+    }
+    reason
 }
 
 /// The menu under its first line: the summary, one line per pick, and the notes.
@@ -1145,4 +1150,18 @@ fn descriptions() -> Value {
             },
         },
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rules_reason;
+
+    #[test]
+    fn a_failure_is_explained_by_its_first_line() {
+        assert_eq!(rules_reason("no reader model is set up"), "no reader model is set up");
+        let long = format!("the reader failed: {}", "x".repeat(400));
+        assert_eq!(rules_reason(&long), format!("the reader failed: {}…", "x".repeat(101)));
+        assert_eq!(rules_reason("first line\nCaused by:\n  second"), "first line…");
+        assert_eq!(rules_reason("line\n"), "line");
+    }
 }
