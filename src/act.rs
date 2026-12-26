@@ -20,6 +20,37 @@ pub struct Element<'a> {
 
 pub struct Gone;
 
+/// A file input, and what the page calls it by.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FileField {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+impl FileField {
+    /// Its label's text, else its name, else its id.
+    pub fn said(&self) -> String {
+        let by = if !self.label.is_empty() {
+            ("label", self.label.as_str())
+        } else if !self.name.is_empty() {
+            ("name", self.name.as_str())
+        } else if !self.id.is_empty() {
+            ("id", self.id.as_str())
+        } else {
+            return "the file field".to_owned();
+        };
+        format!("file field {} \"{}\"", by.0, cut(by.1, 60))
+    }
+}
+
 impl<'a> Element<'a> {
     pub async fn find(browser: &'a Browser, tab: i64, key: &'a NodeKey) -> Result<Element<'a>, Gone> {
         let session = key.session.as_deref();
@@ -173,6 +204,46 @@ impl<'a> Element<'a> {
     /// Where the element's scroll area sits, after the page has had time to draw what scrolled in.
     pub async fn scrolled(&self) -> Result<Scrolled> {
         self.call(include_str!("js/scroll.js"), &[json!(0), json!("none"), json!(0)]).await
+    }
+
+    /// The file inputs this thing stands for, each with what the page calls it.
+    pub async fn file_fields(&self) -> Result<Vec<FileField>> {
+        self.call(include_str!("js/file-fields.js"), &[json!(-1)]).await
+    }
+
+    /// Puts the files on one of those inputs, as if picked by hand. Says
+    /// whether it then holds exactly those files, each by name and size.
+    pub async fn set_files(&self, at: usize, paths: &[String], expected: &[[Value; 2]]) -> Result<bool> {
+        // The input is handed back as an object, which the command that sets files takes.
+        let script = without_comments(include_str!("js/file-fields.js"));
+        let params =
+            json!({ "objectId": self.object, "functionDeclaration": script, "arguments": [json!({ "value": at })] });
+        let found: Value = self.browser.cdp(self.tab, self.session, "Runtime.callFunctionOn", params).await?;
+        let input = found["result"]["objectId"].as_str().context("the file field is no longer on the page")?;
+        // Whatever happens, the page is given up its handle on the input.
+        let set = async {
+            let params = json!({ "objectId": input, "files": paths });
+            self.browser.cdp::<Value>(self.tab, self.session, "DOM.setFileInputFiles", params).await?;
+            // A name is compared as it reads, so a name stored in either Unicode form matches.
+            let script = "function (expected) { \
+                const same = (a, b) => String(a).normalize('NFC') === String(b).normalize('NFC'); \
+                return this.files.length === expected.length && Array.from(this.files, (f, n) => \
+                    same(f.name, expected[n][0]) && f.size === expected[n][1]).every(Boolean) }";
+            let held: Value = self
+                .browser
+                .cdp(
+                    self.tab,
+                    self.session,
+                    "Runtime.callFunctionOn",
+                    json!({ "objectId": input, "functionDeclaration": script, "arguments": [json!({ "value": expected })],
+                        "returnByValue": true }),
+                )
+                .await?;
+            held["result"]["value"].as_bool().context("the file field is no longer on the page")
+        }
+        .await;
+        let _ = self.browser.run(self.tab, self.session, "Runtime.releaseObject", json!({ "objectId": input })).await;
+        set
     }
 
     /// Replaces a field's content. Returns what the field holds afterwards.
@@ -570,6 +641,7 @@ mod tests {
             include_str!("js/value.js"),
             include_str!("js/select.js"),
             include_str!("js/scroll.js"),
+            include_str!("js/file-fields.js"),
         ] {
             assert!(without_comments(script).starts_with("function ("));
         }

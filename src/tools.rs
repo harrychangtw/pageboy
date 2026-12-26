@@ -13,6 +13,7 @@ use crate::{
     search::{self, Found as Searched},
     session::{Offered, Session},
     snapshot::{self, Item, Page, Piece, best_end, cut},
+    upload,
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -169,6 +170,27 @@ pub struct Search {
     tab: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    files: Vec<String>,
+    #[serde(default, deserialize_with = "number")]
+    pick: Option<u32>,
+    #[serde(default)]
+    locator: Option<Locator>,
+    #[serde(default, deserialize_with = "tab_id")]
+    tab: Option<u32>,
+}
+
+/// The file field an upload is meant for: one a menu number or a locator names.
+pub fn target_of(pick: Option<u32>, locator: Option<Locator>) -> Result<Option<Target>> {
+    match (pick, locator) {
+        (Some(_), Some(_)) => bail!("give pick or locator, not both"),
+        (Some(pick), None) => Ok(Some(Target::Pick(pick))),
+        (None, locator) => Ok(locator.map(Target::Locator)),
+    }
+}
+
 /// Models often send numbers as text.
 /// Reads `max_chars`.
 fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -265,6 +287,7 @@ impl Tools {
             "tabs" => self.tabs(parse(args)?).await,
             "js" => self.js(parse(args)?).await,
             "download" => self.download(parse(args)?).await,
+            "upload" => self.upload(parse(args)?).await,
             "search" => self.search(parse(args)?).await,
             _ => bail!("there is no tool called {name}"),
         }
@@ -658,6 +681,30 @@ impl Tools {
             bail!("The page raised: {}", cut(&error, 400));
         }
         text(reply.shown(most, MOST))
+    }
+
+    /// Puts local files on a page's file field, as if the user had picked
+    /// them. Pageboy passes the paths to Chrome and reads no file itself.
+    async fn upload(&mut self, args: Upload) -> Output {
+        let files = upload::files(&args.files)?;
+        let tab = self.usable_tab(args.tab).await?;
+        let found = match target_of(args.pick, args.locator)? {
+            Some(target) => self.resolve(tab, &target).await?,
+            None => bail!("upload needs a pick or a locator for the file field."),
+        };
+        let label = found.label();
+        let element = Element::find(&self.browser, tab, &found.key)
+            .await
+            .map_err(|_| anyhow::anyhow!("{label} is no longer on the page. Call menu for a new one."))?;
+        let field = upload::meant(element.file_fields().await?, &label)?;
+        if let Some(why) = upload::refused(&field, files.len()) {
+            bail!("{why}");
+        }
+        let expected: Vec<[Value; 2]> = files.iter().map(|f| [json!(f.name), json!(f.size)]).collect();
+        if !element.set_files(0, &upload::paths(&files), &expected).await? {
+            bail!("{} does not hold the files given, so the page may not have taken them.", field.said());
+        }
+        text(upload::attached(&files, &field))
     }
 
     /// Saves a file the page fetches with its own session. The bytes are
@@ -1577,7 +1624,10 @@ fn descriptions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "step": step,
+                    "step": {
+                        "type": "object",
+                        "description": "One step, as in act: {\"pick\":3}, or {\"locator\":{\"name\":\"Orders\"},\"do\":\"scroll\",\"text\":\"down 3 rows\"}.",
+                    },
                     "ms": { "type": "integer", "description": "Watch time in ms. Default 1200." },
                     "frames": { "type": "boolean", "description": "Also return a strip of frames as a picture." },
                     "question": { "type": "string", "description": "To ask about the frames." },
@@ -1624,6 +1674,20 @@ fn descriptions() -> Value {
             "annotations": { "readOnlyHint": false },
         },
         {
+            "name": "upload",
+            "description": "Put files from this Mac on a page's file field, as if picked by hand.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Full paths." },
+                    "pick": { "type": "integer", "description": "Menu number of the file field, or its label." },
+                    "locator": { "type": "object", "description": "Instead of pick: a locator, as in act." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
+                },
+                "required": ["files"],
+            },
+        },
+        {
             "name": "search",
             "description": "Ask Google's AI mode: its answer and sources.",
             "inputSchema": {
@@ -1640,7 +1704,10 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fetched, Reply, Step, Tabs, chosen, most, piece, reused, rules_reason, sent_on, shortened};
+    use super::{
+        Fetched, Reply, Step, Tabs, Target, Upload, chosen, most, piece, reused, rules_reason, sent_on, shortened,
+        target_of,
+    };
     use reqwest::Url;
     use serde_json::Value;
     use serde_json::json;
@@ -1719,6 +1786,20 @@ mod tests {
             sent_on(Some("https://files.bank.example/a.zip"), &sites).unwrap(),
             "The server sent the fetch on to https://files.bank.example/a.zip, which was refused: files.bank.example is on the block list in Pageboy's config. Nothing was saved."
         );
+    }
+
+    fn cv() -> crate::locator::Locator {
+        serde_json::from_value(json!({ "name": "CV" })).unwrap()
+    }
+
+    #[test]
+    fn an_upload_needs_one_target() {
+        assert_eq!(target_of(Some(3), None).unwrap(), Some(Target::Pick(3)));
+        assert!(target_of(None, None).unwrap().is_none());
+        assert_eq!(target_of(Some(3), Some(cv())).unwrap_err().to_string(), "give pick or locator, not both");
+        assert_eq!(target_of(None, Some(cv())).unwrap(), Some(Target::Locator(cv())));
+        assert!(serde_json::from_value::<Upload>(json!({ "files": [] })).is_ok());
+        assert!(serde_json::from_value::<Upload>(json!({})).is_err());
     }
 
     #[test]
