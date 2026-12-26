@@ -235,6 +235,34 @@ read  {"path": "", "max_chars": 50000}              the whole document
   server that can't be reached or that answers with an error is not asked again. A reader that answers nothing every
   time is asked twice for each question.
 
+## How much context it costs
+
+The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP and
+Chrome DevTools MCP on three test pages. The numbers are the tokens the main agent then holds: its tool definitions
+once, then the three results.
+
+| Page | Pageboy | Playwright MCP | Chrome DevTools MCP |
+| --- | ---: | ---: | ---: |
+| Form | 1,495 | 5,882 | 9,284 |
+| 150 links with a filter box | 1,606 | 13,748 | 15,782 |
+| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 |
+
+The tool definitions alone are 1,357 tokens for Pageboy's 9 tools, 4,720 for Playwright MCP's 25 and 8,444 for Chrome
+DevTools MCP's 38.
+
+The reader model is separate: what it reads of a page is not part of these figures.
+
+- The pages are synthetic and were served on the local machine: a form, a page of 150 links and a table of 2,000 rows.
+- Pageboy's menus came from a stand-in reader that matches words, not a model. A real reader may pick more or fewer
+  entries.
+- Nothing was submitted on the form, because a required field was left empty.
+- The counts come from one tokenizer (`o200k_base`), not from Claude's, so they are approximations. No model reasoning is
+  counted.
+- Measured on 2026-12-26 with Pageboy at commit `0b9e5ad`, before `upload` was added, against Playwright MCP
+  0.0.88 and Chrome DevTools MCP 1.17.0.
+
+The full write-up and the benchmark scripts are kept outside this repository.
+
 ## Things to know
 
 - **It acts as you.** In a shared tab the agent can do whatever you could, and Pageboy doesn't ask before it buys, sends or
