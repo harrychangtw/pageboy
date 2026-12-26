@@ -16,6 +16,8 @@ mod motion;
 mod paths;
 mod pictures;
 mod pointer;
+mod proxy;
+mod remote;
 mod search;
 mod session;
 mod setup;
@@ -39,7 +41,22 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Serve the browser tools to an agent, over MCP on stdin and stdout
-    Mcp,
+    Mcp {
+        /// Use the browser of a computer that is connected with `pageboy connect`, instead of one here
+        #[arg(long)]
+        remote: bool,
+    },
+    /// Let an agent on a server use the browser on this computer, over SSH, until you disconnect
+    Connect {
+        /// The server, as you would give it to ssh. Its host key must be known already
+        server: String,
+        /// Where pageboy is on the server, if it isn't on the PATH there
+        #[arg(long, default_value = "pageboy")]
+        program: String,
+    },
+    /// The server's end of `pageboy connect`, which starts it
+    #[command(hide = true)]
+    RemoteListen,
     /// Let your browsers start this program for the extension
     Install {
         /// Only for the browser that keeps its data in this folder
@@ -63,7 +80,13 @@ async fn main() -> Result<()> {
         std::process::exit(result.is_err().into());
     }
     match Cli::parse().command {
-        Command::Mcp => mcp::run(tools::Tools::new(config::Config::load()?)?).await,
+        Command::Mcp { remote: false } => {
+            let tools = tools::Tools::new(config::Config::load()?)?;
+            mcp::run(mcp::Backend::Local(Box::new(tools.into()))).await
+        }
+        Command::Mcp { remote: true } => mcp::run(mcp::Backend::Remote(proxy::Proxy::default())).await,
+        Command::Connect { server, program } => remote::connect(&server, &program).await,
+        Command::RemoteListen => proxy::listen().await,
         Command::Install { profile } => setup::install(profile.as_deref()),
         Command::Doctor => setup::doctor().await,
     }

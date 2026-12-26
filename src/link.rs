@@ -35,6 +35,11 @@ pub struct Event {
     #[serde(default)]
     pub url: String,
     pub opener: Option<i64>,
+    /// Who is in control of a remote session now, and how many times that has changed.
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub epoch: u64,
 }
 
 /// One line from the extension: a reply when it has an `id`, else an event.
@@ -54,6 +59,8 @@ pub struct Link {
     pending: Pending,
     writer: tokio::sync::Mutex<OwnedWriteHalf>,
     alive: Arc<AtomicBool>,
+    /// Whether the extension and the program Chrome started both know Remote Mode.
+    pub remote_ready: bool,
 }
 
 impl Link {
@@ -75,18 +82,20 @@ impl Link {
         )
     }
 
-    async fn start(stream: UnixStream, events: mpsc::UnboundedSender<Event>) -> Result<Link> {
+    pub(crate) async fn start(stream: UnixStream, events: mpsc::UnboundedSender<Event>) -> Result<Link> {
         let (read, write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
         #[derive(Deserialize)]
         struct Welcome {
             welcome: String,
+            #[serde(default)]
+            remote: u64,
         }
         let first = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
             .await
             .context("the browser connection did not answer")??
             .context("the browser connection closed at once")?;
-        let Welcome { welcome } = serde_json::from_str(&first)?;
+        let Welcome { welcome, remote } = serde_json::from_str(&first)?;
 
         let pending = Pending::default();
         let alive = Arc::new(AtomicBool::new(true));
@@ -116,8 +125,8 @@ impl Link {
             pending2.lock().unwrap().clear(); // wakes every waiter with an error
         });
 
-        let link =
-            Link { prefix: welcome, next: AtomicU64::new(1), pending, writer: tokio::sync::Mutex::new(write), alive };
+        let writer = tokio::sync::Mutex::new(write);
+        let mut link = Link { prefix: welcome, next: AtomicU64::new(1), pending, writer, alive, remote_ready: false };
         let hello: Value = link.call(json!({ "op": "hello" }), Duration::from_secs(5)).await?;
         if hello["protocol"] != PROTOCOL {
             bail!(
@@ -126,6 +135,7 @@ impl Link {
                 hello["version"].as_str().unwrap_or("unknown")
             );
         }
+        link.remote_ready = remote == 1 && hello["remote"] == 1;
         Ok(link)
     }
 

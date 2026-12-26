@@ -50,7 +50,17 @@ pub fn config_file() -> Result<PathBuf> {
 /// Holds one socket for each running browser. Only you can open the folder,
 /// which is what keeps other users of the machine away from your browser.
 pub fn run_dir() -> Result<PathBuf> {
-    let dir = home()?.join("run");
+    private("run")
+}
+
+/// Holds the socket where an agent on this machine finds a browser elsewhere. Not in `run`, whose sockets are all
+/// taken for browsers.
+pub fn remote_dir() -> Result<PathBuf> {
+    private("remote")
+}
+
+fn private(name: &str) -> Result<PathBuf> {
+    let dir = home()?.join(name);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
