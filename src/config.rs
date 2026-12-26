@@ -127,6 +127,11 @@ impl Config {
         if config.download.dir.trim().is_empty() || config.download.max_mb == 0 {
             bail!("[download] needs a dir and max_mb of at least 1");
         }
+        let dir = config.download.dir.trim();
+        let full = dir.starts_with('/') || dir.strip_prefix("~/").is_some_and(|rest| !rest.trim().is_empty());
+        if !full {
+            bail!("[download] dir must be a full path, such as \"~/Downloads/Carte\" or \"/tmp/out\", not \"{dir}\"");
+        }
         Ok(config)
     }
 }
@@ -185,6 +190,20 @@ mod tests {
         assert!(Config::parse("[menu]\nsizes = 3").is_err());
         assert!(Config::parse("[menu]\nsize = 0").is_err());
         assert!(Config::parse("[download]\nmax_mb = 0").is_err());
+        let dir = |dir: &str| Config::parse(&format!("[download]\ndir = \"{dir}\"")).err().map(|e| e.to_string());
+        assert_eq!(
+            dir("out").as_deref(),
+            Some("[download] dir must be a full path, such as \"~/Downloads/Carte\" or \"/tmp/out\", not \"out\"")
+        );
+        assert_eq!(
+            dir("~"),
+            Some(
+                "[download] dir must be a full path, such as \"~/Downloads/Carte\" or \"/tmp/out\", not \"~\""
+                    .to_owned()
+            )
+        );
+        assert_eq!(dir("/tmp/out"), None);
+        assert_eq!(dir("~/out"), None);
     }
 
     #[test]

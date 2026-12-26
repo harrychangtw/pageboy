@@ -109,7 +109,8 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
 - **JavaScript runs as the page.** `js` runs what your agent asks for, so it can do what the page's own scripts can:
   read what you see there, act as you, and change or send anything. Its value comes back as text, cut at 4,000
   characters unless asked otherwise, and whatever the page's scripts do meanwhile can interfere. Carte checks
-  nothing of what is run; your agent's permission prompts are the check on it.
+  nothing of what is run; your agent's permission prompts are the check on it. The block list holds for the tab
+  the code runs in, not for what the code itself fetches or opens.
 - **Downloads use the tab's login.** `download` has the page fetch the file, so cookies go with it and nothing is
   sent anywhere else. Files land in `~/Downloads/Carte/`, readable by you only, and never replace one that is
   there. A file over the limit in `[download]` is refused, 200 MB by default.

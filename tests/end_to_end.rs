@@ -41,6 +41,7 @@ fn answer(mut stream: TcpStream) -> Option<()> {
     reader.read_line(&mut first).ok()?;
     let mut length = 0;
     let mut cookie = String::new();
+    let mut origin = String::new();
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
@@ -49,6 +50,9 @@ fn answer(mut stream: TcpStream) -> Option<()> {
         }
         if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             length = v.trim().parse().ok()?;
+        }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("origin:") {
+            origin = v.trim().to_owned();
         }
         if let Some(v) = line.to_ascii_lowercase().strip_prefix("cookie:") {
             cookie = v.trim().to_owned();
@@ -67,14 +71,27 @@ fn answer(mut stream: TcpStream) -> Option<()> {
             fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages/login.html")).ok()?,
         )
     } else if path.starts_with("/files/") {
-        let known = path == "/files/report.txt" || path == "/files/big.bin";
+        if path == "/files/away" {
+            let head = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://localhost:{}/files/report.txt\r\nContent-Length: 0\r\n\
+                 Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nConnection: close\r\n\r\n",
+                stream.local_addr().ok()?.port()
+            );
+            return stream.write_all(head.as_bytes()).ok();
+        }
+        let known = path == "/files/report.txt" || path == "/files/big.bin" || path == "/files/stream.bin";
         if !known {
             ("404 Not Found", "text/plain", b"no such file".to_vec())
         } else if !cookie.contains("carte=let-in") {
             ("403 Forbidden", "text/plain", b"sign in first".to_vec())
         } else {
-            let big = path.ends_with("big.bin");
+            let big = path.ends_with("big.bin") || path.ends_with("stream.bin");
             extra_headers.push_str("Content-Disposition: attachment; filename=\"Report.txt\"\r\n");
+            // Let a fetch that was sent on from another site be read, as a file server often does.
+            if !origin.is_empty() {
+                extra_headers.push_str(&format!("Access-Control-Allow-Origin: {origin}\r\n"));
+                extra_headers.push_str("Access-Control-Allow-Credentials: true\r\n");
+            }
             ("200 OK", "application/octet-stream", if big { vec![b'x'; 2 << 20] } else { REPORT.to_vec() })
         }
     } else if path.ends_with("/chat/completions") || path.ends_with("/v1/messages") {
@@ -93,10 +110,9 @@ fn answer(mut stream: TcpStream) -> Option<()> {
             Err(_) => ("404 Not Found", "text/plain", b"no such page".to_vec()),
         }
     };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
-        out.len()
-    );
+    // `stream.bin` comes with no length, in parts, as a large download often does.
+    let length = if path == "/files/stream.bin" { String::new() } else { format!("Content-Length: {}\r\n", out.len()) };
+    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{length}{extra_headers}Connection: close\r\n\r\n");
     stream.write_all(head.as_bytes()).ok()?;
     stream.write_all(&out).ok()
 }
@@ -155,9 +171,12 @@ impl World {
         let profile = home.join("profile");
         fs::create_dir_all(&profile).unwrap();
         let port = serve();
+        // Chrome starts the native program from the test's own folder. Started from a folder under Documents, macOS
+        // has been seen to hold it at its first file read.
+        fs::copy(CARTE, home.join("carte")).unwrap();
         let config = config.replace("PORT", &port.to_string()).replace("HOME", &home.to_string_lossy());
         fs::write(home.join("config.toml"), &config).unwrap();
-        let installed = Command::new(CARTE)
+        let installed = Command::new(home.join("carte"))
             .args(["install", "--profile"])
             .arg(&profile)
             .env("CARTE_HOME", &home)
@@ -188,7 +207,7 @@ impl World {
     }
 
     fn agent(&self) -> Agent {
-        let mut process = Command::new(CARTE)
+        let mut process = Command::new(self.home.join("carte"))
             .arg("mcp")
             .env("CARTE_HOME", &self.home)
             .env("NO_PROXY", "*")
@@ -558,6 +577,8 @@ fn scripts_and_downloads() {
             .starts_with(&format!("{}\n(Cut at 4000 characters; the whole value is 5000 long.", "x".repeat(4000))),
         "{default_cut}"
     );
+    // A broken half of a character is replaced, not refused.
+    assert_eq!(agent.call("js", json!({ "code": "'\\ud800ok'" })), "\u{fffd}ok");
     // It changes nothing in the page's address, and the block list still holds.
     let list = agent.call("tabs", json!({}));
     assert!(list.contains("shop.html"), "{list}");
@@ -579,6 +600,16 @@ fn scripts_and_downloads() {
         "2097152 bytes, over the limit of 1 MB set by [download] max_mb",
         "Nothing was saved"
     );
+    // With no length given, the bytes are counted as they arrive.
+    assert_has!(
+        agent.fails("download", json!({ "url": "/files/stream.bin" })),
+        "over the limit of 1 MB set by [download] max_mb",
+        "Nothing was saved"
+    );
+    // A fetch the server sends on to another site is stopped by the browser itself unless that site lets it be
+    // read. Either way nothing is saved.
+    let away = agent.fails("download", json!({ "url": "/files/away" }));
+    assert!(away.contains("could not fetch") || away.contains("sent the fetch on to http://localhost"), "{away}");
     let saved = agent.call("download", json!({ "url": "/files/report.txt" }));
     let saved = saved.strip_prefix("Saved ").unwrap().split(" (").next().unwrap().to_owned();
     assert!(saved.ends_with("/out/Report.txt"), "{saved}");

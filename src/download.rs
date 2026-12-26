@@ -9,8 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The longest a file name may be, so that it fits whatever file system it lands on.
-const NAME: usize = 120;
+/// The most a file name may take, in bytes, so that it fits whatever file system it lands on,
+/// with room for `-2` and so on. It leaves room for a short ending.
+const NAME: usize = 200;
 
 /// Where files are saved: a leading `~/` means the home folder.
 pub(crate) fn folder(dir: &str) -> Result<PathBuf> {
@@ -22,8 +23,11 @@ pub(crate) fn folder(dir: &str) -> Result<PathBuf> {
     if path.as_os_str().is_empty() {
         bail!("[download] dir is empty");
     }
-    std::fs::create_dir_all(&path)?;
-    std::fs::set_permissions(&path, Permissions::from_mode(0o700))?;
+    // A folder that is already there is someone's, so only one made here is closed.
+    if !path.exists() {
+        std::fs::create_dir_all(&path)?;
+        std::fs::set_permissions(&path, Permissions::from_mode(0o700))?;
+    }
     Ok(path)
 }
 
@@ -138,15 +142,24 @@ fn safe(name: &str) -> Option<String> {
     if name.trim_matches('.').is_empty() {
         return None;
     }
-    let mut chars: Vec<char> = name.chars().collect();
-    if chars.len() > NAME {
-        // A file is found by its ending, so that is kept when there is room for it.
-        let end = chars.iter().rposition(|c| *c == '.').filter(|at| chars.len() - *at <= 13).unwrap_or(chars.len());
-        let keep = (chars.len() - end).min(NAME);
-        let cut = NAME - keep;
-        chars = chars[..cut].iter().chain(chars[end..].iter()).copied().collect();
+    let chars: Vec<char> = name.chars().collect();
+    // A file is found by its ending, so that is kept when there is room for it.
+    let ending = chars.iter().rposition(|c| *c == '.').filter(|at| chars.len() - *at <= 13).unwrap_or(chars.len());
+    let (head, ending) = (&chars[..ending], &chars[ending..]);
+    let room = NAME.saturating_sub(ending.iter().map(|c| c.len_utf8()).sum::<usize>());
+    let whole: usize = head.iter().map(|c| c.len_utf8()).sum();
+    if whole <= room {
+        return Some(name.to_owned());
     }
-    Some(chars.into_iter().collect())
+    let mut kept = 0;
+    for (n, size) in head.iter().map(|c| c.len_utf8()).enumerate() {
+        if kept + size > room {
+            let short: String = head[..n].iter().chain(ending).collect();
+            return (!short.trim_matches('.').is_empty()).then_some(short);
+        }
+        kept += size;
+    }
+    Some(String::new())
 }
 
 /// Writes the bytes to a new file in `folder`, under `name` or the first free
@@ -165,7 +178,11 @@ pub(crate) fn save(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
         };
-        file.write_all(bytes)?;
+        if let Err(e) = file.write_all(bytes) {
+            // Half a file is no file, so it is not left behind.
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
         return Ok(path);
     }
     bail!("there are already 9,999 files called {name}");
@@ -213,10 +230,17 @@ mod tests {
         // Too long a name is cut, with its ending kept.
         let long = format!("{}.pdf", "x".repeat(300));
         let short = safe(&long).unwrap();
-        assert_eq!(short.chars().count(), 120);
-        assert!(short.ends_with(".pdf"), "{short}");
+        assert_eq!(short, format!("{}.pdf", "x".repeat(196)));
         let no_ending = safe(&"x".repeat(300)).unwrap();
-        assert_eq!(no_ending.chars().count(), 120);
+        assert_eq!(no_ending, "x".repeat(200));
+        // The limit is in bytes, so every file system takes the name.
+        let wide = safe(&format!("{}.zip", "資".repeat(300))).unwrap();
+        assert_eq!(wide, format!("{}.zip", "資".repeat(65)));
+        assert!(wide.ends_with(".zip"), "{wide}");
+        let emoji = safe(&"🫠".repeat(300)).unwrap();
+        assert!(emoji.len() <= 200 && !emoji.is_empty(), "{}", emoji.len());
+        // A name that is all ending keeps as much of it as fits.
+        assert_eq!(safe(&format!(".{}", "y".repeat(300))).unwrap().len(), 200);
     }
 
     #[test]
@@ -251,6 +275,13 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+            // A folder that was there already keeps its permissions.
+            let shared = temp().join("shared");
+            std::fs::create_dir(&shared).unwrap();
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+            folder(&shared.to_string_lossy()).unwrap();
+            assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o755);
+            std::fs::remove_dir(shared).unwrap();
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -561,7 +561,7 @@ impl Tools {
         let url = Url::parse(&page.url)?.join(&args.url)?;
         self.config.sites.check(url.as_str())?;
         let limit = self.config.download.max_mb;
-        let most = usize::try_from(limit * 1_000_000).unwrap_or(usize::MAX);
+        let most = usize::try_from(limit.saturating_mul(1_000_000)).unwrap_or(usize::MAX);
         let script = fetch_script(url.as_str(), most);
         let fetched: Evaluated<Fetched> =
             self.browser.cdp(page.tab, None, "Runtime.evaluate", evaluate(&script)).await?;
@@ -569,28 +569,41 @@ impl Tools {
         if let Some(why) = fetched.refused(&url, &page.url, most, limit) {
             bail!("{why}");
         }
+        // The server may have sent the fetch on to another address. That is seen too late to stop the request, but
+        // in time to keep what came back.
+        if let Some(why) = sent_on(fetched.url.as_deref(), &self.config.sites) {
+            let _ = self.release(page.tab).await;
+            bail!("{why}");
+        }
         let size = fetched.size.context("the page did not say how large the file is")?;
         let name = download::filename(fetched.disposition.as_deref(), url.as_str());
         let folder = download::folder(&self.config.download.dir)?;
         let mut bytes = vec![0; size];
-        for from in (0..size).step_by(PART) {
-            let to = (from + PART).min(size);
-            let script = include_str!("js/part.js")
-                .replace("CARTE_FROM", &from.to_string())
-                .replace("CARTE_TO", &to.to_string());
-            let part = self
-                .browser
-                .cdp::<Evaluated<Part>>(page.tab, None, "Runtime.evaluate", evaluate(&script))
-                .await?
-                .into_value()?;
-            let decoded = BASE64_STANDARD.decode(&part.data).context("the page sent a damaged part of the file")?;
-            if decoded.len() != to - from || part.size != size {
-                let _ = self.release(page.tab).await;
-                bail!("The page no longer holds the file it fetched, so nothing was saved.");
+        let read = async {
+            for from in (0..size).step_by(PART) {
+                let to = (from + PART).min(size);
+                let script = include_str!("js/part.js")
+                    .replace("CARTE_FROM", &from.to_string())
+                    .replace("CARTE_TO", &to.to_string());
+                let part = self
+                    .browser
+                    .cdp::<Evaluated<Part>>(page.tab, None, "Runtime.evaluate", evaluate(&script))
+                    .await?
+                    .into_value()?;
+                let decoded = BASE64_STANDARD
+                    .decode(&part.data)
+                    .context("the page sent a damaged part of the file, so nothing was saved")?;
+                if decoded.len() != to - from || part.size != size {
+                    bail!("The page no longer holds the file it fetched, so nothing was saved.");
+                }
+                bytes[from..to].copy_from_slice(&decoded);
             }
-            bytes[from..to].copy_from_slice(&decoded);
-        }
+            anyhow::Ok(())
+        };
+        let read = read.await;
+        // Whatever happened, the page gives up the file.
         let _ = self.release(page.tab).await;
+        read?;
         let path = download::save(&folder, &name, &bytes)?;
         let kind = fetched.content_type.filter(|t| !t.is_empty()).unwrap_or("no content type given".into());
         text(format!("Saved {} ({} bytes, {})", path.display(), bytes.len(), kind))
@@ -926,6 +939,8 @@ struct Reply {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Fetched {
+    /// Where the answer came from, when the server sent the fetch on.
+    url: Option<String>,
     #[serde(default)]
     status: u16,
     status_text: Option<String>,
@@ -935,6 +950,15 @@ struct Fetched {
     size: Option<usize>,
     too_large: Option<usize>,
     failed: Option<String>,
+}
+
+/// Why a fetch the server sent on is not saved, when it is not.
+fn sent_on(final_url: Option<&str>, sites: &crate::config::Sites) -> Option<String> {
+    let final_url = final_url?;
+    sites
+        .check(final_url)
+        .err()
+        .map(|e| format!("The server sent the fetch on to {final_url}, which was refused: {e:#} Nothing was saved."))
 }
 
 impl Reply {
@@ -1274,7 +1298,7 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fetched, Reply, rules_reason, shortened};
+    use super::{Fetched, Reply, rules_reason, sent_on, shortened};
     use reqwest::Url;
     use serde_json::Value;
     use serde_json::json;
@@ -1292,6 +1316,18 @@ mod tests {
         // A script that raised has no value to give.
         assert!(reply(json!({ "error": "Error: boom" })).total.is_none());
         assert_eq!(reply(json!({})).shown(4_000, 20_000), "");
+    }
+
+    #[test]
+    fn a_fetch_sent_on_to_a_blocked_site_is_not_saved() {
+        use crate::config::Sites;
+        let sites = Sites { block: vec!["bank.example".into()] };
+        assert_eq!(sent_on(None, &sites), None);
+        assert_eq!(sent_on(Some("https://cdn.example/a.zip"), &sites), None);
+        assert_eq!(
+            sent_on(Some("https://files.bank.example/a.zip"), &sites).unwrap(),
+            "The server sent the fetch on to https://files.bank.example/a.zip, which was refused: files.bank.example is on the block list in Carte's config. Nothing was saved."
+        );
     }
 
     #[test]

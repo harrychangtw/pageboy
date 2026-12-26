@@ -17,6 +17,8 @@
   } catch (error) {
     return { error: String(error?.stack ?? error) };
   }
+  // A lone half of a character can't be sent, so it becomes its replacement.
+  whole = whole.toWellFormed();
   if (whole.length <= CARTE_MAX) return { text: whole };
   // By characters, not by code units, so nothing is cut in half.
   return { text: Array.from(whole).slice(0, CARTE_MAX).join(""), cut: true, total: whole.length };
