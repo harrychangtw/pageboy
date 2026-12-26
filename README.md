@@ -149,7 +149,7 @@ before.
   yet cannot be found. Scroll first.
 - **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
   the page. Its summary is still based on what the page says, and when it is longer than 600 characters it is cut
-  at a sentence's end, or a word's end.
+  at a sentence's end, or a word's end, when one of those is in its last half.
 - **What goes to the models.** A menu for a page sends the page's text, up to 40,000 characters at a time and at
   most 4 times, to the reader. Asking `menu` again for a page that has not changed sends nothing: the menu made
   before is given again, with its numbers. Scrolling counts as a change. A screenshot is about 2,600 tokens, a menu

@@ -463,6 +463,16 @@ mod tests {
     }
 
     #[test]
+    fn cut_text_without_spaces_is_cut_at_its_limit() {
+        // Three bytes per character: the limit counts characters, not bytes.
+        let text = "中".repeat(700);
+        assert_eq!(cut_at_end(&text, 600).chars().count(), 601);
+        // One sentence end, early by characters though late by bytes, is not used.
+        let text = format!("中{}.{}", "中".repeat(200), "文".repeat(400));
+        assert_eq!(cut_at_end(&text, 600).chars().count(), 601);
+    }
+
+    #[test]
     fn a_cut_summary_and_note_end_at_a_sentence_or_word() {
         // A sentence ends in the last half: the summary stops there.
         let late = Choice { summary: sentence(700, 550), missing: String::new(), ..Default::default() };

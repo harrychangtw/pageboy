@@ -1490,6 +1490,10 @@ mod tests {
         // With no sentence end, the answer stops at a word's end.
         let words = shortened(&vec!["ab"; 2000].join(" "));
         assert!(words.ends_with(" ab\n(Shortened: the answer was 5999 characters.)"), "{words}");
+        // A long text with no spaces is cut at 2,000 characters, not bytes.
+        let cjk = shortened(&"中".repeat(5000));
+        assert!(cjk.starts_with(&"中".repeat(2000)), "{cjk}");
+        assert!(cjk.ends_with("(Shortened: the answer was 5000 characters.)"));
     }
 
     #[test]

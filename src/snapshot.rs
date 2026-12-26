@@ -1009,7 +1009,8 @@ pub fn cut(text: &str, limit: usize) -> String {
 }
 
 /// `cut`, but what is cut ends at a sentence or line's end, or at a word's end
-/// when no sentence ends late enough.
+/// when no sentence ends late enough. With neither in the last half, which is
+/// usual for Chinese and Japanese, it is cut where `cut` would cut it.
 pub fn cut_at_end(text: &str, limit: usize) -> String {
     let Some((at, _)) = text.char_indices().nth(limit) else {
         return text.to_owned();
@@ -1018,14 +1019,16 @@ pub fn cut_at_end(text: &str, limit: usize) -> String {
     format!("{}…", head[..best_end(head, limit)].trim_end())
 }
 
-/// Where text longer than `limit` characters ends best once cut to fit: after a
-/// sentence or line that ends in the last half, else after a word that does,
-/// else at the limit, which can leave half a word.
+/// Where text longer than `limit` characters ends best once cut to `head`, its
+/// first `limit` characters: after a sentence or line that ends in the last
+/// half, else after a word that does, else at the limit, which can leave half
+/// a word. The answer is a byte offset on a character's boundary.
 pub fn best_end(head: &str, limit: usize) -> usize {
+    let late = |at: usize| head[..at].chars().count() >= limit / 2;
     ["\n", ". "]
         .iter()
-        .filter_map(|sep| head.rfind(sep).filter(|at| *at >= limit / 2).map(|at| at + sep.len() - 1))
+        .filter_map(|sep| head.rfind(sep).filter(|at| late(*at + sep.len() - 1)).map(|at| at + sep.len() - 1))
         .max()
-        .or_else(|| head.rfind(' ').filter(|at| *at >= limit / 2))
-        .unwrap_or(limit)
+        .or_else(|| head.rfind(' ').filter(|at| late(*at)))
+        .unwrap_or(head.len())
 }
