@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+static OLD_FOLDER_SAID: std::sync::Once = std::sync::Once::new();
+
 /// `~/.pageboy`, or `$PAGEBOY_HOME`. Until `~/.pageboy` exists, a `~/.carte`
 /// (where Carte, the old name, kept things) is read instead and left as it is.
 pub fn home() -> Result<PathBuf> {
@@ -16,7 +18,14 @@ pub fn home() -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
     let (dir, old) = folder(&home, |path| path.exists());
     if let Some(old) = old {
-        eprintln!("pageboy: reading {}, the old Carte folder, as {} does not exist yet", old.display(), dir.display());
+        // Said once for this process, as `home` is asked for several times in a run.
+        OLD_FOLDER_SAID.call_once(|| {
+            eprintln!(
+                "pageboy: reading {}, the old Carte folder, as {} does not exist yet",
+                old.display(),
+                dir.display()
+            );
+        });
     }
     Ok(dir)
 }
