@@ -1,0 +1,54 @@
+# The gates of README's "Working on it", on every push to main and every pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch or pull request replaces the run in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust, stable
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test
+
+      - name: Release build
+        run: cargo build --release
+
+      # Ordinary Chrome no longer loads an extension from the command line.
+      - name: Chrome for Testing
+        run: |
+          path="$(npx --yes @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/chrome" | tail -n 1)"
+          test -x "$path"
+          echo "CHROME=$path" >> "$GITHUB_ENV"
+
+      - name: Browser tests, headless
+        env:
+          PAGEBOY_TEST_CHROME: ${{ env.CHROME }}
+        run: cargo test --test end_to_end -- --ignored --test-threads=1
+
+      - name: tools/list size
+        run: |
+          cargo test sizes -- --nocapture | tee "$RUNNER_TEMP/sizes.txt"
+          size="$(grep -o 'tools/list [0-9]* bytes' "$RUNNER_TEMP/sizes.txt")"
+          echo "$size" >> "$GITHUB_STEP_SUMMARY"

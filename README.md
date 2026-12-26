@@ -271,6 +271,10 @@ The browser runs with no window, so the tests can run while someone is using the
 `PAGEBOY_TEST_CHROME_ARGS=--headed` to watch them in a window. Other flags are passed on to the browser, as
 `--no-sandbox` when running as root; `xvfb-run` is for Linux without a screen.
 
+GitHub Actions runs all of it on every push to `main` and on every pull request: format, Clippy, the unit tests,
+the release build and the browser tests headless, on Linux. The job stops at the first step that fails and takes
+under 15 minutes. The last step prints the size of the `tools/list` reply.
+
 | File | Holds |
 | --- | --- |
 | `extension/background.js` | The relay, and the list of shared tabs |
