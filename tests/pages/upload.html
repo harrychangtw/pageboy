@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Apply</title></head><body>
+<h1>Job application</h1>
+<form id="apply">
+<p><label for="cv">Curriculum vitae</label> <input type="file" id="cv" name="cv"></p>
+<p><label>Photos <input type="file" name="photos" multiple></label></p>
+<p><label>Covering letter <input type="file" id="letter" name="letter" style="display:none"></label></p>
+<p><fieldset disabled><label>Older files <input type="file" name="old"></label></fieldset></p>
+<p><button type="button" id="again">Send again</button> <button>Submit</button></p>
+</form>
+<p><button type="button" id="help">Help</button></p>
+<pre id="out"></pre>
+<script>
+const seen = { input: 0, change: 0 };
+const fields = () => Array.from(document.querySelectorAll("input[type=file]"));
+const show = () => {
+  out.textContent = fields().map((f) => f.name + ": " + (Array.from(f.files, (x) => x.name + " (" + x.size + " bytes)").join(", ") || "none")).join("\n")
+    + "\nevents: " + seen.input + " input, " + seen.change + " change";
+};
+for (const f of fields()) for (const kind of ["input", "change"]) f.addEventListener(kind, () => { seen[kind]++; show(); });
+show();
+</script></body></html>

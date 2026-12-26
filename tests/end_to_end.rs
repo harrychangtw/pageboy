@@ -910,3 +910,89 @@ fn locators_and_scrolling() {
         agent.fails("act", json!({ "steps": [{ "locator": { "name": "Archive" }, "do": "scroll", "text": "down" }] }));
     assert_has!(stuck, "Archive\" sits in nothing that scrolls", "the page does not scroll either");
 }
+
+#[test]
+#[ignore = "needs a browser"]
+fn uploads() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let menu = agent.call("open", json!({ "url": world.url("upload.html"), "goal": "apply for the job" }));
+    let tab = tab_of(&menu);
+    let page = |agent: &mut Agent| {
+        let text = agent.call("read", json!({}));
+        text.rsplit("events: ").next().unwrap().trim().to_owned()
+    };
+    assert_eq!(page(&mut agent), "0 input, 0 change");
+    // The files are on this Mac, in the test's own folder.
+    let cv = world.home.join("cv.txt");
+    let letter = world.home.join("letter.txt");
+    fs::write(&cv, "Curriculum").unwrap();
+    fs::write(&letter, "Dear Sir").unwrap();
+    let cv = cv.to_string_lossy().into_owned();
+    let letter = letter.to_string_lossy().into_owned();
+    let vitae = agent.find("Curriculum vitae");
+    assert_has!(
+        agent.call("upload", json!({ "files": [cv], "pick": vitae, "tab": tab })),
+        "Attached cv.txt (10 bytes) to file field label \"Curriculum vitae\"."
+    );
+    assert_eq!(page(&mut agent), "1 input, 1 change");
+
+    // A field that is not drawn, behind its label: the label stands for it.
+    let menu = agent.call("menu", json!({ "look_for": "Covering letter" }));
+    let pick = number(&menu, "Covering letter");
+    assert_has!(
+        agent.call("upload", json!({ "files": [letter], "pick": pick })),
+        "Attached letter.txt (8 bytes) to file field label \"Covering letter\"."
+    );
+    assert_eq!(page(&mut agent), "2 input, 2 change");
+
+    // Several files on a field that takes them.
+    let many =
+        agent.call("upload", json!({ "files": [cv, letter], "locator": { "role": "file field", "name": "Photos" } }));
+    assert_has!(many, "Attached cv.txt (10 bytes), letter.txt (8 bytes) to file field label \"Photos\".");
+    // The page's own text says which files it now sees, and that each field told it twice.
+    assert_has!(
+        agent.call("read", json!({})),
+        "cv: cv.txt (10 bytes)",
+        "photos: cv.txt (10 bytes), letter.txt (8 bytes)",
+        "letter: letter.txt (8 bytes)"
+    );
+
+    // A name stored in another Unicode form is still the same file.
+    let decomposed = world.home.join("Re\u{301}sume\u{301}.txt");
+    fs::write(&decomposed, "x").unwrap();
+    let decomposed = decomposed.to_string_lossy().into_owned();
+    assert_has!(
+        agent.call("upload", json!({ "files": [decomposed], "locator": { "name": "Photos" } })),
+        format!(
+            "Attached {} (1 bytes) to file field label \"Photos\".",
+            Path::new(&decomposed).file_name().unwrap().to_string_lossy()
+        )
+        .as_str()
+    );
+
+    // Refusals: nothing reaches the page.
+    let off = agent.fails("upload", json!({ "files": [cv], "locator": { "name": "Older files" } }));
+    assert_has!(off, "file field label \"Older files\" is disabled.");
+    let one = agent.fails("upload", json!({ "files": [cv, letter], "pick": pick }));
+    assert_has!(one, "file field label \"Covering letter\" takes one file, and 2 were given.");
+    let both = agent.fails("upload", json!({ "files": [cv], "pick": pick, "locator": { "name": "Photos" } }));
+    assert_has!(both, "not both");
+    let neither = agent.fails("upload", json!({ "files": [cv] }));
+    assert_has!(neither, "needs a pick or a locator");
+    // A button in a form with four file fields could mean any of them.
+    let many = agent.fails("upload", json!({ "files": [cv], "locator": { "name": "Send again" } }));
+    assert_has!(many, "could mean 4 file fields", "file field label \"Photos\"", "Give a locator on the one to use");
+    // Something in no form, with nothing above it that holds a file field: the page itself is not searched.
+    let outside = agent.fails("upload", json!({ "files": [cv], "locator": { "name": "Help" } }));
+    assert_has!(outside, "stands for no file field");
+    for (files, why) in [
+        (json!([]), "files is empty"),
+        (json!(["cv.txt"]), "is not a full path"),
+        (json!(["/no/such/file.txt"]), "is not there"),
+        (json!([world.home.to_string_lossy()]), "is a folder, not a file"),
+    ] {
+        assert_has!(agent.fails("upload", json!({ "files": files, "pick": pick })), why);
+    }
+    assert_eq!(page(&mut agent), "4 input, 4 change");
+}

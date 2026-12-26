@@ -23,6 +23,7 @@ mod setup;
 mod sizes;
 mod snapshot;
 mod tools;
+mod upload;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
