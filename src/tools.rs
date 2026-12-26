@@ -11,7 +11,7 @@ use crate::{
     motion::Recording,
     pictures,
     session::{Offered, Session},
-    snapshot::{self, Item, Page, Piece, cut},
+    snapshot::{self, Item, Page, Piece, best_end, cut},
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -1279,13 +1279,7 @@ pub(crate) fn shortened(answer: &str) -> String {
     let head: String = answer.chars().take(ANSWER).collect();
     // A whole sentence or line ends better than half a word, and a word better
     // than half a number.
-    let end = ["\n", ". "]
-        .iter()
-        .filter_map(|sep| head.rfind(sep).filter(|at| *at >= ANSWER / 2).map(|at| at + sep.len() - 1))
-        .max()
-        .or_else(|| head.rfind(' ').filter(|at| *at >= ANSWER / 2))
-        .unwrap_or(ANSWER);
-    let head: String = head.chars().take(end).collect();
+    let head = &head[..best_end(&head, ANSWER)];
     format!("{}\n(Shortened: the answer was {} characters.)", head.trim_end(), answer.chars().count())
 }
 
@@ -1590,6 +1584,10 @@ mod tests {
         // With no sentence end, the answer stops at a word's end.
         let words = shortened(&vec!["ab"; 2000].join(" "));
         assert!(words.ends_with(" ab\n(Shortened: the answer was 5999 characters.)"), "{words}");
+        // A long text with no spaces is cut at 2,000 characters, not bytes.
+        let cjk = shortened(&"中".repeat(5000));
+        assert!(cjk.starts_with(&"中".repeat(2000)), "{cjk}");
+        assert!(cjk.ends_with("(Shortened: the answer was 5000 characters.)"));
     }
 
     #[test]
