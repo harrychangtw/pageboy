@@ -84,7 +84,7 @@ driven. **Cancel** on that bar also takes the tab back.
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists, switches and closes shared tabs |
 
-The seven descriptions come to roughly 950 tokens.
+The seven descriptions come to about 3.5 KB, roughly 900 tokens. Printed by `cargo test sizes -- --nocapture`.
 
 ### Checking motion without eyes
 
