@@ -1,5 +1,6 @@
 #!/bin/sh
-# Renders extension/icon.svg to the four PNG sizes the manifest names.
+# Renders the icon SVGs to the four PNG sizes the manifest names: extension/icon-16.svg and
+# icon-32.svg for the small sizes, extension/icon.svg for 48 and 128.
 # Needs headless Chrome for Testing and ImageMagick 7 (`magick`).
 # Usage: tools/render-icons.sh "/path/to/Google Chrome for Testing"
 set -eu
@@ -19,9 +20,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # A path goes into a file:// URL with its spaces and other special characters encoded.
 url() { python3 -c 'import sys, urllib.parse; print("file://" + urllib.parse.quote(sys.argv[1]))' "$1"; }
+# A missing drawing would render as an empty picture, so the three are checked first.
+for svg in "$root/extension/icon-16.svg" "$root/extension/icon-32.svg" "$root/extension/icon.svg"; do
+  test -f "$svg" || { echo "$0: no such file: $svg" >&2; exit 1; }
+done
 for size in 16 32 48 128; do
+  case $size in 16|32) svg=$root/extension/icon-$size.svg ;; *) svg=$root/extension/icon.svg ;; esac
   cat > "$work/page$size.html" <<HTML
-<!doctype html><body style="margin:0;background:transparent"><img src="$(url "$root/extension/icon.svg")" width="$size" height="$size" style="display:block">
+<!doctype html><body style="margin:0;background:transparent"><img src="$(url "$svg")" width="$size" height="$size" style="display:block">
 HTML
   "$chrome" --headless=new --user-data-dir="$work/chrome" --no-first-run --hide-scrollbars \
     --default-background-color=00000000 --window-size=512,512 --force-device-scale-factor=1 \

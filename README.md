@@ -235,6 +235,37 @@ read  {"path": "", "max_chars": 50000}              the whole document
   server that can't be reached or that answers with an error is not asked again. A reader that answers nothing every
   time is asked twice for each question.
 
+## How much context it costs
+
+The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP and
+Chrome DevTools MCP on three test pages. Each step was one scripted call, not chosen by a model. The numbers are the
+tokens the main agent then holds: its tool definitions once, then the three results.
+
+| Page | Pageboy | Playwright MCP | Chrome DevTools MCP |
+| --- | ---: | ---: | ---: |
+| Form | 1,495 | 5,882 | 9,284 |
+| 150 links with a filter box | 1,606 | 13,748 | 15,782 |
+| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 |
+
+The tool definitions alone are 1,357 tokens for Pageboy's 9 tools at the time (11 now), 4,720 for Playwright MCP's 25 and 8,444 for Chrome
+DevTools MCP's 38.
+
+The reader model is separate: what it reads of a page is not part of these figures.
+
+Some things to keep in mind:
+
+- The pages are synthetic and were served on the local machine: a form, a page of 150 links and a table of 2,000 rows.
+- Pageboy's menus came from a stand-in reader that matches words, not a model. A real reader may pick more or fewer
+  entries.
+- Nothing was submitted on the form, because a required field was left empty.
+- The counts come from one tokenizer (`o200k_base`), not from Claude's, so they are approximations. No model reasoning is
+  counted.
+- Measured on 2026-12-26 with Pageboy at commit `0b9e5ad`, before `upload` and `search` were added, against
+  Playwright MCP 0.0.88 and Chrome DevTools MCP 1.17.0, and with Pageboy set not to send screenshots. A client that
+  serializes tool definitions or results differently will count a little more or less.
+
+The full write-up and the benchmark scripts are kept outside this repository.
+
 ## Things to know
 
 - **It acts as you.** In a shared tab the agent can do whatever you could, and Pageboy doesn't ask before it buys, sends or
@@ -288,8 +319,10 @@ cargo test                                                    # no browser neede
 PAGEBOY_TEST_CHROME=/path/to/chrome cargo test -- --ignored     # drives a real one
 ```
 
-The extension's icon is drawn in `extension/icon.svg`. `tools/render-icons.sh "/path/to/Google Chrome for Testing"`
-renders its four PNGs with the same browser and ImageMagick 7 (`magick`), after a change to the drawing.
+The extension's icon is drawn in `extension/icon.svg` for 48 and 128 px, and in `extension/icon-16.svg` and
+`extension/icon-32.svg` for the toolbar sizes, where simpler and heavier shapes stay sharp.
+`tools/render-icons.sh "/path/to/Google Chrome for Testing"` renders the four PNGs with the same browser and
+ImageMagick 7 (`magick`), after a change to a drawing.
 
 The second needs Chrome for Testing or Chromium, since ordinary Chrome no longer loads extensions from the command line.
 `npx @puppeteer/browsers install chrome@stable` gets one. The models in those tests are stand-ins that follow fixed
