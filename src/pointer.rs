@@ -25,7 +25,7 @@ fn at<'a>(document: &'a Value, pointer: &str) -> Result<&'a Value> {
         let missing = || at(&what(node));
         node = match node {
             Value::Object(map) => map.get(&unescape(raw)?).with_context(missing)?,
-            Value::Array(items) => raw.parse::<usize>().ok().and_then(|i| items.get(i)).with_context(missing)?,
+            Value::Array(items) => index(raw)?.and_then(|i| items.get(i)).with_context(missing)?,
             _ => bail!("{}", missing()),
         };
         seen.push(raw);
@@ -36,6 +36,16 @@ fn at<'a>(document: &'a Value, pointer: &str) -> Result<&'a Value> {
 /// The part of the pointer walked so far, as the agent wrote it.
 fn place(seen: &[&str]) -> String {
     if seen.is_empty() { "the document".to_owned() } else { format!("the document's \"/{}\"", seen.join("/")) }
+}
+
+/// An array index as RFC 6901 reads it: `0`, or digits with no zero in front.
+fn index(token: &str) -> Result<Option<usize>> {
+    let digits = !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
+    let leading_zero = token.len() > 1 && token.starts_with('0');
+    if digits && !leading_zero {
+        return Ok(token.parse().ok());
+    }
+    bail!("\"{token}\" does not name an item of an array: an index is 0, or digits with no zero in front")
 }
 
 fn unescape(token: &str) -> Result<String> {
@@ -115,7 +125,10 @@ mod tests {
         );
         assert_eq!(said("/nada"), "\"nada\" is not in the document: it has 4 keys: files, total, flag, note");
         assert_eq!(said("/files/5"), "\"5\" is not in the document's \"/files\": it is an array of 2");
-        assert_eq!(said("/files/x"), "\"x\" is not in the document's \"/files\": it is an array of 2");
+        // An index with a zero in front names no item, as RFC 6901 reads it.
+        for token in ["/files/01", "/files/+1", "/files/-"] {
+            assert!(said(token).contains("does not name an item"), "{token}");
+        }
         assert_eq!(said("/total/x"), "\"x\" is not in the document's \"/total\": it is 2");
     }
 

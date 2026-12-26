@@ -124,6 +124,7 @@ fn answer(mut stream: TcpStream) -> Option<()> {
     stream.write_all(&out).ok()
 }
 
+/// 1 once the reader stand-in called `flaky` has been asked a question: its first answer is empty.
 static FLAKY: AtomicU32 = AtomicU32::new(0);
 
 /// Picks lines that share a word with the goal, with the slips real models make.
@@ -138,8 +139,10 @@ fn stand_in(request: &Value) -> (&'static str, String) {
     match request["model"].as_str() {
         Some("prose") => return ("200 OK", "Sure! You should click the big button.".into()),
         Some("down") => return ("503 Service Unavailable", "busy".into()),
-        // Answers every other question with nothing, as a server on a self-hosted model sometimes does.
-        Some("flaky") if FLAKY.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) => return ("200 OK", String::new()),
+        // It answers the first question with nothing, as a server on a self-hosted model sometimes does.
+        Some("flaky") if text.contains("Question:") && FLAKY.swap(1, Ordering::Relaxed) == 0 => {
+            return ("200 OK", String::new());
+        }
         _ => {}
     }
     if text.contains("Question:") {
@@ -518,7 +521,12 @@ fn json_and_long_reads() {
     let small = agent.call("read", json!({ "path": "/total" }));
     assert_has!(small, "\n\n400");
     assert_has!(agent.fails("read", json!({ "path": "/files/400" })), "\"400\" is not in", "array of 400");
-    assert_has!(agent.fails("read", json!({ "path": "/nada" })), "has 3 keys: files, total, next");
+    assert_has!(agent.fails("read", json!({ "path": "/nada" })), "has 4 keys: files, total, next, note");
+    // What the page holds comes back as the server sent it, spaces and all.
+    let kept = agent.call("read", json!({ "path": "/note" }));
+    assert!(kept.ends_with("\n\nkept: two  spaces, a\u{a0}gap, a\ttab and a\u{200b}dotless i"), "{kept:?}");
+    assert_has!(agent.fails("read", json!({ "path": "", "max_chars": 5 })), "between 1,000 and");
+    assert_has!(agent.fails("read", json!({ "max_chars": "many" })), "not a whole number");
     assert_has!(agent.fails("read", json!({ "question": "how many?", "path": "" })), "not both");
     agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order" }));
     assert_has!(agent.fails("read", json!({ "path": "/files" })), "path /files", "not JSON");

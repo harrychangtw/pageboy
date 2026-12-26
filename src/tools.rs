@@ -92,7 +92,7 @@ pub struct Read {
     #[serde(default)]
     path: Option<String>,
     /// The most characters to return at once, between 1,000 and 50,000.
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "amount")]
     max_chars: Option<u32>,
 }
 
@@ -142,6 +142,23 @@ pub struct Download {
 }
 
 /// Models often send numbers as text.
+/// Reads `max_chars`, which a model may send as text.
+fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let Some(text) = Option::<Value>::deserialize(d)? else {
+        return Ok(None);
+    };
+    match text {
+        Value::Number(n) => n
+            .as_u64()
+            .map(|n| Some(n as u32))
+            .ok_or_else(|| serde::de::Error::custom("max_chars is not a whole number")),
+        Value::String(s) => {
+            s.trim().parse().map(Some).map_err(|_| serde::de::Error::custom(format!("\"{s}\" is not a whole number")))
+        }
+        _ => Err(serde::de::Error::custom("max_chars is not a whole number")),
+    }
+}
+
 fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -328,12 +345,20 @@ impl Tools {
             };
         }
         let whole = match &args.path {
-            Some(path) => crate::pointer::node(&page.text(), path).with_context(|| format!("path {path}"))?,
+            Some(path) => {
+                // The text as the page holds it: the page text Carte makes collapses white space.
+                let held = self.browser.eval::<String>(tab, HELD).await?;
+                crate::pointer::node(&held, path).with_context(|| format!("path {path}"))?
+            }
             None => page.text(),
         };
-        let mut out = format!("{} ({})\n\n{}", page.title, page.url, piece(&whole, args.from, most(args.max_chars))?);
+        let mut out = format!("{} ({})\n\n{}", page.title, page.url, piece(&whole, args.from, most(args.max_chars)?)?);
         if args.question.is_some() {
             out.insert_str(0, "No reader model is set up, so here is the text itself.\n");
+        }
+        // A node comes back as it is, where other answers are trimmed and tidied.
+        if args.path.is_some() {
+            return Ok(vec![Content::Text(out)]);
         }
         text(out)
     }
@@ -1109,8 +1134,14 @@ struct Part {
 /// How many characters one `read` returns when `max_chars` is not given.
 const PIECE: usize = 12_000;
 
-/// The most one `read` returns when asked for more than this.
+/// The most one `read` returns at once.
 const MOST: usize = 50_000;
+
+/// A JSON page's own text, as the server sent it: Chrome shows JSON in a `pre`, and so does plain text.
+const HELD: &str = "(() => { \
+    const pre = document.querySelector('pre'); \
+    return pre && /^(application|text)\\/(json|plain)$/.test(document.contentType) ? pre.textContent : (document.body?.innerText ?? ''); \
+})()";
 
 /// One piece of `whole`, from `from`: at most `most` characters, and when more
 /// remains, where to read on.
@@ -1127,9 +1158,15 @@ fn piece(whole: &str, from: usize, most: usize) -> Result<String> {
     Ok(taken)
 }
 
-/// The size of one piece asked for, kept between 1,000 and `MOST`.
-fn most(max_chars: Option<u32>) -> usize {
-    max_chars.map_or(PIECE, |n| (n as usize).clamp(1_000, MOST))
+/// The size of one piece asked for, which must be between 1,000 and `MOST`.
+fn most(max_chars: Option<u32>) -> Result<usize> {
+    let Some(most) = max_chars else {
+        return Ok(PIECE);
+    };
+    if !(1_000..=MOST as u32).contains(&most) {
+        bail!("max_chars must be between 1,000 and {MOST}.");
+    }
+    Ok(most as usize)
 }
 
 fn text(out: String) -> Output {
@@ -1529,10 +1566,10 @@ mod tests {
 
     #[test]
     fn the_size_of_a_piece_is_kept_to_its_bounds() {
-        assert_eq!(most(None), 12_000);
-        assert_eq!(most(Some(30_000)), 30_000);
-        assert_eq!(most(Some(10)), 1_000);
-        assert_eq!(most(Some(500_000)), 50_000);
+        assert_eq!(most(None).unwrap(), 12_000);
+        assert_eq!(most(Some(30_000)).unwrap(), 30_000);
+        assert!(most(Some(10)).unwrap_err().to_string().contains("between 1,000 and 50000"));
+        assert!(most(Some(500_000)).is_err());
     }
 
     #[test]

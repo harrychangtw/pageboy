@@ -148,9 +148,10 @@ read  {"path": "", "max_chars": 50000}              the whole document
   lines, keys in the order the page has them.
 - A page that is not JSON, or a path with no node, is an error that says what is there: the first keys, or how long
   the array is.
-- A question and a path can't be given together.
+- A question and a path can't be given together. `from` counts from the start of the node the path names.
 - When the reader answers a question with nothing, or with something that is not JSON, Carte asks it once more. A
-  server that can't be reached or that answers with an error is not asked again.
+  server that can't be reached or that answers with an error is not asked again. A reader that answers nothing every
+  time is asked twice for each question.
 
 ## Things to know
 

@@ -2402,5 +2402,6 @@
     }
   ],
   "total": 400,
-  "next": null
+  "next": null,
+  "note": "kept: two  spaces, a\u00a0gap, a\ttab and a\u200bdotless i"
 }
