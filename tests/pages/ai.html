@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- Shaped like Google's AI mode: the reply grows in two steps after the page has settled. -->
+<meta charset="utf-8">
+<title>AI Mode - Search</title>
+<body>
+<nav role="navigation"><a href="#all">All</a><a href="#images">Images</a></nav>
+<h1>AI Mode conversation: <span id="asked"></span></h1>
+<div role="main" style="width: 600px">
+  <div role="button" aria-label="Copy">Copy code</div>
+  <div id="reply">
+    <h3>AI Mode reply for <span class="q"></span></h3>
+    <div id="parts"></div>
+    <div id="list"></div>
+  </div>
+  <span role="link">How do I run several tasks at once?</span>
+</div>
+<button>Show all</button>
+<script>
+  const q = new URLSearchParams(location.search).get("q") || "";
+  // One query leads to the page Google shows before it has consent.
+  if (q === "ask for consent") location.replace("ai-blocked.html");
+  document.title = "AI Mode - " + q;
+  for (const e of document.querySelectorAll("#asked, .q")) e.textContent = q;
+  const chip = (name, href) => `<a class="chip" aria-label="${name}" href="/goto?url=${href}"><img alt=""></a>`;
+  const add = (html) => document.getElementById("parts").insertAdjacentHTML("beforeend", `<p>${html}</p>`);
+  add(`Tokio is the standard runtime for Rust.⁠ ${chip("Tokio.rs", "b")} It gives an executor and a driver for I/O.`);
+  setTimeout(() => add(`Start with <code>cargo add tokio</code>.${chip("Rustify", "d")}<button>Copy code</button>`), 1200);
+  setTimeout(() => add(`The <strong>main</strong> macro sets it up. ${chip("Tokio.rs", "b")}`), 2100);
+  setTimeout(() => {
+    const entry = (title, href, site, note) =>
+      `<div class="entry"><a href="/goto?url=${href}">${title}</a><div>${site}</div><div>${note}</div></div>`;
+    document.getElementById("list").innerHTML =
+      entry("Tutorial | Tokio", "b", "Tokio.rs", "An asynchronous runtime for Rust.") +
+      entry("A gentle introduction to Tokio", "e", "YouTube · DeKay", "Nov 20, 2025 — A gentle introduction.") +
+      entry("", "f", "Medium", "A guide with no title.") +
+      entry("The Rust book", "c", "Rust", "The Rust programming language.");
+  }, 2100);
+</script>
+</body>

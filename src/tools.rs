@@ -10,6 +10,7 @@ use crate::{
     model::Client,
     motion::Recording,
     pictures,
+    search::{self, Found as Searched},
     session::{Offered, Session},
     snapshot::{self, Item, Page, Piece, best_end, cut},
 };
@@ -160,6 +161,14 @@ pub struct Download {
     tab: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Search {
+    query: String,
+    #[serde(default, deserialize_with = "tab_id")]
+    tab: Option<u32>,
+}
+
 /// Models often send numbers as text.
 /// Reads `max_chars`.
 fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -256,6 +265,7 @@ impl Tools {
             "tabs" => self.tabs(parse(args)?).await,
             "js" => self.js(parse(args)?).await,
             "download" => self.download(parse(args)?).await,
+            "search" => self.search(parse(args)?).await,
             _ => bail!("there is no tool called {name}"),
         }
     }
@@ -708,6 +718,44 @@ impl Tools {
         let path = download::save(&folder, &name, &bytes)?;
         let kind = fetched.content_type.filter(|t| !t.is_empty()).unwrap_or("no content type given".into());
         text(format!("Saved {} ({} bytes, {})", path.display(), bytes.len(), kind))
+    }
+
+    /// Asks Google's AI mode in a tab, as `open` would choose one, and returns
+    /// the reply once it has stopped growing. Nothing on the page is clicked.
+    async fn search(&mut self, args: Search) -> Output {
+        if args.query.trim().is_empty() {
+            bail!("query is empty. Give what to ask Google's AI mode.");
+        }
+        if args.query.chars().count() > search::LONGEST {
+            bail!("query is {} characters long; keep it to {} at most.", args.query.chars().count(), search::LONGEST);
+        }
+        let url = search::address(&args.query);
+        self.config.sites.check(&url)?;
+        let shared = self.shared_tabs().await?;
+        let named = args.tab.map(i64::from).map(|tab| pick(tab, &shared)).transpose()?;
+        let current = self.current_if_open(&shared);
+        let tab = match reused(None, named, current) {
+            Some(tab) => tab,
+            None => self.browser.open_tab().await?.tab,
+        };
+        self.current = Some(tab);
+        self.browser.navigate(tab, &url).await?;
+        let page = || async {
+            anyhow::Ok(self.browser.tabs().await?.into_iter().find(|t| t.tab == tab).context("the tab was closed")?.url)
+        };
+        // A page that asks for consent or a robot check first is not waited for.
+        let shown: String = self.browser.eval(tab, SHOWN).await?;
+        if let Some(why) = search::refused(&shown, &page().await?) {
+            bail!("{why}");
+        }
+        // The reply comes in parts, so the page is asked to wait until they end.
+        let script = include_str!("js/search.js").replace("CARTE_WAIT", "15000");
+        let found = self
+            .browser
+            .cdp::<Evaluated<Searched>>(tab, None, "Runtime.evaluate", evaluate(&script))
+            .await?
+            .into_value()?;
+        text(found.answer(&page().await?)?)
     }
 
     async fn release(&self, tab: i64) -> Result<()> {
@@ -1229,7 +1277,7 @@ struct Part {
 }
 
 /// How many characters one `read` returns when `max_chars` is not given.
-const PIECE: usize = 12_000;
+pub(crate) const PIECE: usize = 12_000;
 
 /// The most one `read` returns at once.
 const MOST: usize = 50_000;
@@ -1359,6 +1407,9 @@ fn words(page: &Page, line: &snapshot::Line) -> String {
     pieces.collect::<Vec<_>>().join(" ")
 }
 
+/// The start of what a page shows, which says what a page without an answer is asking for.
+const SHOWN: &str = "document.body.innerText.slice(0, 400)";
+
 /// The most an answer to a question may be, before it is cut.
 const ANSWER: usize = 2_000;
 
@@ -1443,7 +1494,7 @@ fn descriptions() -> Value {
             },
             "text": {
                 "type": "string",
-                "description": "type: the text. select: the option. press: a key (Enter, Control+A). scroll: down, up, top, bottom, or down/up N rows or N screens. dialog: accept or dismiss. wait: milliseconds.",
+                "description": "type: the text. select: the option. press: a key (Enter, Control+A). scroll: down, up, top, bottom, or N rows or N screens. dialog: accept or dismiss. wait: milliseconds.",
             },
         },
     });
@@ -1456,21 +1507,21 @@ fn descriptions() -> Value {
                 "properties": {
                     "url": { "type": "string" },
                     "goal": { "type": "string", "description": goal },
-                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current tab instead. Left out: tab if given, else a new tab. Not for back, forward or reload." },
-                    "tab": { "type": "integer", "description": "A tab id from tabs: the address is loaded into it, and it is then the current tab." },
+                    "new_tab": { "type": "boolean", "description": "true: a new tab. false: the current one instead. Left out: tab if given, else a new tab. Not for back, forward or reload." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs. The address is loaded into it, which becomes the current tab." },
                 },
                 "required": ["url", "goal"],
             },
         },
         {
             "name": "menu",
-            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for to read the page again.",
+            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for to read it again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "goal": { "type": "string", "description": changed },
                     "look_for": { "type": "string" },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1483,7 +1534,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "steps": { "type": "array", "items": step },
                     "goal": { "type": "string", "description": changed },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
                 },
                 "required": ["steps"],
             },
@@ -1495,10 +1546,10 @@ fn descriptions() -> Value {
                 "type": "object",
                 "properties": {
                     "question": { "type": "string" },
-                    "from": { "type": "integer", "description": "Without a question: the character to start at." },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
-                    "path": { "type": "string", "description": "On a JSON page: one node by JSON Pointer, as /files/0/name. Empty: the whole document." },
-                    "max_chars": { "type": "integer", "description": "Most to return at once, 1,000 to 50,000 (12,000 by default)." },
+                    "from": { "type": "integer", "description": "Without a question: where to start." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
+                    "path": { "type": "string", "description": "On a JSON page: one node by JSON Pointer, as /files/0/name." },
+                    "max_chars": { "type": "integer", "description": "Most at once, 1,000 to 50,000 (12,000 by default)." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1513,7 +1564,7 @@ fn descriptions() -> Value {
                     "pick": { "type": "integer", "description": "Only this menu entry, close up." },
                     "locator": { "type": "object", "description": "Instead of pick: a locator, as in act." },
                     "full_page": { "type": "boolean" },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1528,13 +1579,13 @@ fn descriptions() -> Value {
                     "ms": { "type": "integer", "description": "Watch time in ms. Default 1200." },
                     "frames": { "type": "boolean", "description": "Also return a strip of frames as a picture." },
                     "question": { "type": "string", "description": "To ask about the frames." },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
                 },
             },
         },
         {
             "name": "tabs",
-            "description": "List the tabs shared with you, and switch to or close one.",
+            "description": "List the tabs shared with you, and switch to or close one. A named tab becomes the current one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1552,7 +1603,7 @@ fn descriptions() -> Value {
                 "properties": {
                     "code": { "type": "string", "description": "An expression. Promises are awaited." },
                     "max_chars": { "type": "integer", "description": "The most to return, up to 20000; 4,000 by default." },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
                 },
                 "required": ["code"],
             },
@@ -1564,11 +1615,23 @@ fn descriptions() -> Value {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Absolute, or relative to the page." },
-                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
                 },
                 "required": ["url"],
             },
             "annotations": { "readOnlyHint": false },
+        },
+        {
+            "name": "search",
+            "description": "Ask Google's AI mode: its answer and sources.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Up to 500 characters." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs." },
+                },
+                "required": ["query"],
+            },
         },
     ])
 }

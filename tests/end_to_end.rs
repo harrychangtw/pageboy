@@ -226,6 +226,8 @@ impl World {
             .env("CARTE_HOME", &self.home)
             .env("NO_PROXY", "*")
             .env("TEST_KEY", "k")
+            // Search asks this page of ours, never Google.
+            .env("CARTE_SEARCH_URL", format!("http://127.0.0.1:{}/ai.html?q={{q}}", self.port))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -453,6 +455,48 @@ fn tabs_and_addresses() {
     assert_has!(other.fails("menu", json!({})), "none is chosen");
     other.call("open", json!({ "url": world.url("form.html"), "goal": "x" }));
     assert_has!(agent.call("menu", json!({})), "Mug Shop");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn search() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    let shop = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order" }));
+    let a = tab_of(&shop);
+
+    // The reply is waited for until it has stopped growing, and comes without chips or the list's notes.
+    let answer = agent.call("search", json!({ "query": "rust & tokio: 教學" }));
+    let source = |title: &str, id: char| format!("{title}: http://127.0.0.1:{}/goto?url={id}", world.port);
+    assert_has!(
+        answer,
+        "Tokio is the standard runtime for Rust. It gives an executor and a driver for I/O.",
+        "Start with cargo add tokio.",
+        "The main macro sets it up.",
+        &format!(
+            "\n\nSources:\n{}\n{}\n{}\n{}",
+            source("Tutorial | Tokio", 'b'),
+            source("A gentle introduction to Tokio", 'e'),
+            source("The Rust book", 'c'),
+            source("Rustify", 'd')
+        )
+    );
+    assert!(!answer.contains("An asynchronous runtime") && !answer.contains("Copy code"), "{answer}");
+    assert!(!answer.contains("AI Mode reply") && !answer.contains("Ask the user"), "{answer}");
+    // A tab of its own, as no tab was named, and the query arrived as it was written.
+    assert_eq!(agent.call("js", json!({ "code": "document.title" })), "AI Mode - rust & tokio: 教學");
+    assert_has!(agent.call("read", json!({ "tab": a })), "Mug Shop");
+
+    // A named tab is used, as `open` does, and a tab that isn't shared is refused.
+    agent.call("search", json!({ "query": "second", "tab": a }));
+    assert_eq!(agent.call("js", json!({ "tab": a, "code": "document.title" })), "AI Mode - second");
+    assert_has!(agent.fails("search", json!({ "query": "x", "tab": a + 500 })), "isn't shared with you");
+
+    // What stands in the way of an answer is named, and nothing is clicked for it.
+    assert!(agent.fails("search", json!({ "query": "ask for consent" })).starts_with("Google showed a consent page"));
+    assert_has!(agent.fails("search", json!({ "query": "" })), "query is empty");
+    let long: String = std::iter::repeat_n('q', 501).collect();
+    assert_has!(agent.fails("search", json!({ "query": long })), "501 characters long");
 }
 
 /// The id of the tab a menu's first line ends with.
