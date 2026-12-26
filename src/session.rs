@@ -4,7 +4,7 @@
 use crate::{
     config, menu,
     model::Client,
-    snapshot::{NodeKey, Page, cut},
+    snapshot::{Item, NodeKey, Page, cut},
 };
 use std::collections::HashMap;
 
@@ -23,7 +23,21 @@ struct Seen {
     goal: String,
     offered: HashMap<u32, Offered>,
     numbers: HashMap<NodeKey, u32>,
+    /// Menus already made for this tab, the latest last.
+    menus: Vec<Menu>,
 }
+
+/// A menu that was made for one page, goal and search, kept for as long as the
+/// page reads the same.
+struct Menu {
+    page: String,
+    goal: String,
+    look_for: Option<String>,
+    text: String,
+}
+
+/// How many menus are kept for one tab.
+const KEPT: usize = 4;
 
 #[derive(Default)]
 pub struct Session {
@@ -93,12 +107,44 @@ impl Session {
             g if g.is_empty() => "Get an overview of what this page is for and what can be done on it.".to_owned(),
             g => g,
         };
+        if reader.is_some()
+            && let Some(text) = self.cached(tab, page, &goal, look_for)
+        {
+            self.note_page(tab, page.clone());
+            return text;
+        }
         let choice = menu::choose(reader, settings, page, &goal, look_for).await;
         let mut out = format!("{} ({}), tab {tab}\n", cut(&page.title, 80), cut(&page.url, 120));
         let picks = choice.picks.iter().map(|(index, note)| self.offer(tab, page, *index, note));
         out.push_str(&crate::tools::menu_body(&choice, picks, page.items.len()));
+        let text = out.trim_end().to_owned();
+        if reader.is_some() {
+            let menus = &mut self.seen.entry(tab).or_default().menus;
+            if menus.len() == KEPT {
+                menus.remove(0);
+            }
+            menus.push(Menu {
+                page: page.fingerprint(),
+                goal,
+                look_for: look_for.map(str::to_owned),
+                text: text.clone(),
+            });
+        }
         self.note_page(tab, page.clone());
-        out.trim_end().to_owned()
+        text
+    }
+
+    /// The menu made before for this page, goal and search, if there is one.
+    /// Its numbers still mean the same things, as nothing was removed since.
+    fn cached(&mut self, tab: i64, page: &Page, goal: &str, look_for: Option<&str>) -> Option<String> {
+        let menus = &mut self.seen.entry(tab).or_default().menus;
+        let found = menus
+            .iter()
+            .position(|m| m.look_for.as_deref() == look_for && m.goal == goal && m.page == page.fingerprint())?;
+        // Kept as the most recent.
+        let menu = menus.remove(found);
+        menus.push(menu);
+        Some(menus.last().map(|m| m.text.clone()).expect("just moved to the end"))
     }
 
     /// Gives an item its number, the one it had before if it had one.
@@ -121,25 +167,183 @@ impl Session {
 
     /// Numbers a few things that have just appeared, without asking the reader.
     pub fn new_items(&mut self, tab: i64, new: &[usize]) -> String {
-        let seen = self.seen.remove(&tab).unwrap_or_default();
-        let mut lines: Vec<_> = new.iter().take(8).map(|&i| self.offer(tab, &seen.page, i, "")).collect();
+        let seen = self.seen.entry(tab).or_default();
+        let page = std::mem::take(&mut seen.page);
+        let mut lines: Vec<_> = new.iter().take(8).map(|&i| self.offer(tab, &page, i, "")).collect();
         if new.len() > 8 {
             lines.push(format!("({} more; ask menu)", new.len() - 8));
         }
-        self.seen.insert(tab, seen);
+        self.seen.entry(tab).or_default().page = page;
         lines.join("\n")
     }
 
-    /// Says what a step changed in things that were already there, each on a line
-    /// of its own. What was just typed needs no repeating.
-    pub fn changes(&mut self, tab: i64, _before: &Page, after: &Page, changed: &[usize], typed: &[u32]) -> String {
+    /// Says what a step changed in things that were there before, each on a line
+    /// of its own: only the value, state or choices that differ, as the agent
+    /// has seen the rest. What was just typed needs no repeating.
+    pub fn changes(&mut self, tab: i64, before: &Page, after: &Page, changed: &[usize], typed: &[u32]) -> String {
         let numbers = &self.seen.entry(tab).or_default().numbers;
         let mut out = String::new();
         for &index in changed.iter().take(10) {
-            if let Some(number) = numbers.get(&after.items[index].key).filter(|n| !typed.contains(n)) {
-                out.push_str(&format!("\n{number} is now: {}", after.items[index].settled()));
-            }
+            let item = &after.items[index];
+            let Some(number) = numbers.get(&item.key).filter(|n| !typed.contains(n)) else {
+                continue;
+            };
+            let was = before.items.iter().find(|w| w.key == item.key);
+            let said = was.map_or_else(|| item.settled(), |was| Item::changed(was, item));
+            out.push_str(&format!("\n{number} is now: {said}"));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+    use crate::{
+        config::Menu,
+        measure::{self, Count, form, item},
+        model::Client,
+        snapshot::{Page, Piece},
+    };
+
+    const TAB: i64 = 1;
+
+    async fn menu(session: &mut Session, reader: &Client, page: &Page, look_for: Option<&str>) -> String {
+        session.menu(Some(reader), &Menu::default(), TAB, page, look_for).await
+    }
+
+    fn calls(count: &Count) -> usize {
+        count.calls()
+    }
+
+    #[tokio::test]
+    async fn a_page_that_reads_the_same_gives_the_menu_made_before() {
+        let (reader, count) = measure::reader().await;
+        let mut session = Session::default();
+        session.set_goal(TAB, "place the order".into());
+        count.reset();
+        let first = menu(&mut session, &reader, &form(""), None).await;
+        assert_eq!(calls(&count), 1);
+
+        let again = menu(&mut session, &reader, &form(""), None).await;
+        assert_eq!(again, first);
+        assert_eq!(calls(&count), 1, "the reader was asked again for the same page");
+
+        // The numbers on the kept menu still stand for the same things.
+        let number: u32 =
+            first.lines().find(|l| l.contains("Place order")).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(session.offered(TAB, number).unwrap().name, "Place order");
+
+        // Another search, then another goal, each ask the reader once.
+        let found = menu(&mut session, &reader, &form(""), Some("size")).await;
+        assert_ne!(found, first);
+        session.set_goal(TAB, "read the terms".into());
+        assert_ne!(menu(&mut session, &reader, &form(""), None).await, first);
+        assert_eq!(calls(&count), 3);
+
+        // Back to the first goal, the page is as it was.
+        session.set_goal(TAB, "place the order".into());
+        assert_eq!(menu(&mut session, &reader, &form(""), None).await, first);
+        assert_eq!(calls(&count), 3);
+
+        // A field filled in is another page, read once, and remembered as well.
+        let filled = form("ada@example.com");
+        menu(&mut session, &reader, &filled, None).await;
+        assert_eq!(calls(&count), 4);
+        menu(&mut session, &reader, &filled, None).await;
+        assert_eq!(calls(&count), 4, "the filled-in page is remembered too");
+        assert_eq!(menu(&mut session, &reader, &form(""), None).await, first);
+    }
+
+    #[tokio::test]
+    async fn the_same_page_in_another_tab_is_read_again() {
+        let (reader, count) = measure::reader().await;
+        let mut session = Session::default();
+        count.reset();
+        for tab in [1, 2] {
+            session.menu(Some(&reader), &Menu::default(), tab, &form(""), None).await;
+        }
+        assert_eq!(calls(&count), 2);
+    }
+
+    #[tokio::test]
+    async fn only_a_few_menus_are_kept() {
+        let (reader, count) = measure::reader().await;
+        let mut session = Session::default();
+        session.set_goal(TAB, "place the order".into());
+        let first = menu(&mut session, &reader, &form(""), None).await;
+        for n in 0..5 {
+            let mut page = form("");
+            page.url = format!("https://shop.example/{n}");
+            menu(&mut session, &reader, &page, None).await;
+        }
+        count.reset();
+        menu(&mut session, &reader, &form(""), None).await;
+        assert_eq!(calls(&count), 1, "the first menu was let go");
+        assert_ne!(menu(&mut session, &reader, &form(""), None).await, first.replace("shop.example/order", "x"));
+    }
+
+    #[test]
+    fn a_change_is_told_by_what_differs() {
+        let mut session = Session::default();
+        let (before, mut after) = (form(""), form(""));
+        after.items[2].value = Some("Large".into());
+        // Every thing gets a number, 1 to 7 in the page's order.
+        session.note_page(TAB, before.clone());
+        session.new_items(TAB, &(0..7).collect::<Vec<_>>());
+        let changed = |session: &mut Session, before: &Page, after: &Page, index: usize| {
+            session.changes(TAB, before, after, &[index], &[])
+        };
+        let said = changed(&mut session, &before, &after, 2);
+        assert_eq!(said, "\n3 is now: combobox \"Size\" = \"Large\"");
+        let whole = format!("\n3 is now: {}", after.items[2].settled());
+        assert!(whole.ends_with(']') && whole.len() > said.len() + 60, "{whole} vs {said}");
+
+        // A tick, a cleared field, other choices, and another name.
+        let mut page = form("ada@example.com");
+        page.items[3].states = vec!["checked"];
+        assert_eq!(changed(&mut session, &before, &page, 3), "\n4 is now: checkbox \"I agree\" (checked)");
+        let filled = form("ada@example.com");
+        page = filled.clone();
+        page.items[1].value = None;
+        assert_eq!(changed(&mut session, &filled, &page, 1), "\n2 is now: textbox \"Email\" is cleared");
+        page = form("");
+        page.items[2].options = vec!["Small".into(), "Large".into()];
+        assert_eq!(changed(&mut session, &before, &page, 2), "\n3 is now: combobox \"Size\" [Small / Large]");
+        page = form("");
+        page.items[4] = item(5, "button", "Place the order now", None, &[]);
+        assert_eq!(changed(&mut session, &before, &page, 4), "\n5 is now: button \"Place the order now\"");
+
+        // What was just typed is not repeated, and nor is what has no number.
+        session.note_page(TAB, before.clone());
+        assert!(session.changes(TAB, &before, &page, &[4], &[5]).is_empty());
+        session.forget(TAB);
+        assert!(session.changes(TAB, &before, &after, &[2], &[]).is_empty(), "no menu, no numbers");
+    }
+
+    #[test]
+    fn the_outline_leaves_out_what_repeats() {
+        let text = |t: &str| crate::measure::line(vec![Piece::Text(t.into())], false);
+        let page = Page {
+            title: "T".into(),
+            lines: vec![
+                text("Sizes"),
+                text("Sizes"),
+                text(" "),
+                text("Sizes"),
+                text("Colours"),
+                text(""),
+                text(""),
+                text("Red"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(page.outline(), ["Sizes", "(2 more lines like the one before)", "Colours", "Red"]);
+        assert_eq!(page.fingerprint(), "T\n\nSizes\n(2 more lines like the one before)\nColours\nRed\n");
+        let again = page.outline();
+        let mut other = page.clone();
+        other.title = "Other".into();
+        assert_ne!(other.fingerprint(), page.fingerprint());
+        assert_eq!(page.outline(), again);
     }
 }

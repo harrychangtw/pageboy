@@ -852,11 +852,21 @@ impl Page {
     }
 
     /// The page as the reader model sees it: text in reading order, with
-    /// everything usable marked by its number in `items`.
+    /// everything usable marked by its number in `items`. A line that is blank,
+    /// or the same as the one before it, is left out; how many were is said.
     pub fn outline(&self) -> Vec<String> {
         let mut out = vec![];
         let mut below = false;
+        let mut last: Option<String> = None;
+        let mut repeats = 0;
+        let count = |out: &mut Vec<String>, repeats: &mut usize| {
+            if *repeats > 0 {
+                out.push(format!("({repeats} more lines like the one before)"));
+                *repeats = 0;
+            }
+        };
         for line in &self.lines {
+            let same_place = below == !line.in_view;
             if !below && !line.in_view && !out.is_empty() && self.scrolls {
                 out.push("--- not in the window right now ---".to_owned());
             } else if below && line.in_view {
@@ -873,13 +883,64 @@ impl Page {
                     Piece::Item(i) => text.push_str(&format!("[{i}] {}", self.items[*i].describe())),
                 }
             }
-            out.push(text);
+            if text.trim().is_empty() {
+                continue;
+            }
+            if same_place && last.as_ref().is_some_and(|l| l == &text) {
+                repeats += 1;
+                continue;
+            }
+            count(&mut out, &mut repeats);
+            out.push(text.clone());
+            last = Some(text);
+        }
+        count(&mut out, &mut repeats);
+        out
+    }
+}
+
+impl Page {
+    /// What decides whether a page read again gives the same menu: its title,
+    /// address and the lines the reader is given, which hold every item's
+    /// value, state and choices. Two captures that print the same here are
+    /// taken to be the same page.
+    pub fn fingerprint(&self) -> String {
+        let mut out = format!("{}\n{}\n", self.title, self.url);
+        for line in self.outline() {
+            out.push_str(&line);
+            out.push('\n');
         }
         out
     }
 }
 
 impl Item {
+    /// How this item differs from how it was: its value, state or choices, and
+    /// not what is the same. If it was renamed, the whole is given.
+    pub fn changed(&self, now: &Item) -> String {
+        if self.role != now.role || self.name != now.name {
+            return now.settled();
+        }
+        let mut out = format!("{} \"{}\"", now.role, now.name);
+        if self.value != now.value {
+            match &now.value {
+                Some(value) => out.push_str(&format!(" = \"{value}\"")),
+                None => out.push_str(" is cleared"),
+            }
+        }
+        if self.states != now.states {
+            match &now.states[..] {
+                [] => out.push_str(" has no state now"),
+                states => out.push_str(&format!(" ({})", states.join(", "))),
+            }
+        }
+        if self.options != now.options {
+            out.push(' ');
+            out.push_str(&list(&now.options));
+        }
+        out
+    }
+
     /// The description without what comes and goes by itself.
     pub fn settled(&self) -> String {
         let states = self.states.iter().copied().filter(|s| *s != "focused").collect();
@@ -896,13 +957,18 @@ impl Item {
             out.push_str(&format!(" ({})", self.states.join(", ")));
         }
         if !self.options.is_empty() {
-            let shown: Vec<_> = self.options.iter().take(12).map(|o| cut(o, 30)).collect();
-            let more = self.options.len().saturating_sub(12);
-            out.push_str(&format!(" [{}", shown.join(" / ")));
-            out.push_str(&if more > 0 { format!(" / and {more} more]") } else { "]".into() });
+            out.push(' ');
+            out.push_str(&list(&self.options));
         }
         out
     }
+}
+
+/// The choices of a drop-down, for example `[Small / Medium / and 2 more]`.
+fn list(options: &[String]) -> String {
+    let shown: Vec<_> = options.iter().take(12).map(|o| cut(o, 30)).collect();
+    let more = options.len().saturating_sub(12);
+    if more > 0 { format!("[{} / and {more} more]", shown.join(" / ")) } else { format!("[{}]", shown.join(" / ")) }
 }
 
 /// Collapses runs of white space, and drops characters that only confuse.

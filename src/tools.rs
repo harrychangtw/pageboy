@@ -291,7 +291,7 @@ impl Tools {
         let page = self.page(tab).await?;
         if let (Some(question), Some(reader)) = (&args.question, &self.reader) {
             return match menu::answer(reader, &self.config.menu, &page, question).await {
-                Ok(answer) => text(answer),
+                Ok(answer) => text(shortened(&answer)),
                 Err(e) => bail!("The reader model failed: {e:#}. Leave out the question to get the page's text."),
             };
         }
@@ -342,7 +342,8 @@ impl Tools {
         }
         let shot: Shot = self.browser.cdp(tab, None, "Page.captureScreenshot", params).await?;
         let picture = pictures::decode(&BASE64_STANDARD.decode(shot.data)?)?;
-        let picture = pictures::fit(picture, if args.full_page { 2000 } else { 1400 });
+        // Fitted to 1,400 px on the long side, whole pages too: that is about 2,600 tokens for the agent.
+        let picture = pictures::fit(picture, 1400);
         let jpeg = pictures::to_jpeg(&picture, 80)?;
         self.show_or_tell(
             jpeg,
@@ -912,6 +913,26 @@ fn words(page: &Page, line: &snapshot::Line) -> String {
     pieces.collect::<Vec<_>>().join(" ")
 }
 
+/// The most an answer to a question may be, before it is cut.
+const ANSWER: usize = 2_000;
+
+/// A reader's answer to a question, kept short enough for the agent's context.
+/// What would be cut off is said to be.
+pub(crate) fn shortened(answer: &str) -> String {
+    if answer.chars().count() <= ANSWER {
+        return answer.to_owned();
+    }
+    let head: String = answer.chars().take(ANSWER).collect();
+    // A whole sentence or line ends better than half a number.
+    let end = ["\n", ". "]
+        .iter()
+        .filter_map(|sep| head.rfind(sep).filter(|at| *at >= ANSWER / 2).map(|at| at + sep.len() - 1))
+        .max()
+        .unwrap_or(ANSWER);
+    let head: String = head.chars().take(end).collect();
+    format!("{}\n(Shortened: the answer was {} characters.)", head.trim_end(), answer.chars().count())
+}
+
 /// Why simple rules made the menu: the first line, kept short.
 pub(crate) fn rules_reason(why: &str) -> String {
     let first = why.lines().next().unwrap_or_default();
@@ -1068,7 +1089,19 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::rules_reason;
+    use super::{rules_reason, shortened};
+
+    #[test]
+    fn a_long_answer_is_shortened_and_says_so() {
+        assert_eq!(shortened("Short."), "Short.");
+        let answer = format!("{}. {}", "x".repeat(1100), "y".repeat(1392));
+        let short = shortened(&answer);
+        // Cut at the last sentence end before the limit, and said to be cut.
+        assert_eq!(short, format!("{}.\n(Shortened: the answer was 2494 characters.)", "x".repeat(1100)));
+        // With no sentence end near the limit, the answer is cut where it must be.
+        let long = shortened(&"z".repeat(5000));
+        assert!(long.starts_with(&"z".repeat(2000)), "{long}");
+    }
 
     #[test]
     fn a_failure_is_explained_by_its_first_line() {
