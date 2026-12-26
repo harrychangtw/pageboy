@@ -40,6 +40,7 @@ fn answer(mut stream: TcpStream) -> Option<()> {
     let mut first = String::new();
     reader.read_line(&mut first).ok()?;
     let mut length = 0;
+    let mut cookie = String::new();
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
@@ -49,11 +50,34 @@ fn answer(mut stream: TcpStream) -> Option<()> {
         if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             length = v.trim().parse().ok()?;
         }
+        if let Some(v) = line.to_ascii_lowercase().strip_prefix("cookie:") {
+            cookie = v.trim().to_owned();
+        }
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
     let path = first.split(' ').nth(1)?;
-    let (status, kind, out) = if path.ends_with("/chat/completions") || path.ends_with("/v1/messages") {
+    // Files for `download` to fetch: one needs the cookie that login.html sets.
+    let mut extra_headers = String::new();
+    let (status, kind, out) = if path == "/login.html" {
+        extra_headers.push_str("Set-Cookie: carte=let-in; Path=/\r\n");
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages/login.html")).ok()?,
+        )
+    } else if path.starts_with("/files/") {
+        let known = path == "/files/report.txt" || path == "/files/big.bin";
+        if !known {
+            ("404 Not Found", "text/plain", b"no such file".to_vec())
+        } else if !cookie.contains("carte=let-in") {
+            ("403 Forbidden", "text/plain", b"sign in first".to_vec())
+        } else {
+            let big = path.ends_with("big.bin");
+            extra_headers.push_str("Content-Disposition: attachment; filename=\"Report.txt\"\r\n");
+            ("200 OK", "application/octet-stream", if big { vec![b'x'; 2 << 20] } else { REPORT.to_vec() })
+        }
+    } else if path.ends_with("/chat/completions") || path.ends_with("/v1/messages") {
         let request: Value = serde_json::from_slice(&body).ok()?;
         let (status, text) = stand_in(&request);
         let reply = if path.ends_with("/v1/messages") {
@@ -70,7 +94,7 @@ fn answer(mut stream: TcpStream) -> Option<()> {
         }
     };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
         out.len()
     );
     stream.write_all(head.as_bytes()).ok()?;
@@ -112,6 +136,8 @@ fn stand_in(request: &Value) -> (&'static str, String) {
     ("200 OK", format!("<think>maybe {{this}}</think>\n```json\n{answer}\n```"))
 }
 
+const REPORT: &[u8] = b"Quarterly report, only for a tab that is signed in.\n";
+
 // ---- the browser and the agent's end ---------------------------------------
 
 struct World {
@@ -129,7 +155,8 @@ impl World {
         let profile = home.join("profile");
         fs::create_dir_all(&profile).unwrap();
         let port = serve();
-        fs::write(home.join("config.toml"), config.replace("PORT", &port.to_string())).unwrap();
+        let config = config.replace("PORT", &port.to_string()).replace("HOME", &home.to_string_lossy());
+        fs::write(home.join("config.toml"), &config).unwrap();
         let installed = Command::new(CARTE)
             .args(["install", "--profile"])
             .arg(&profile)
@@ -492,4 +519,78 @@ fn motion() {
     assert_has!(watch("Nothing"), "Nothing moved");
     let strip = agent.raw("motion", json!({ "step": { "pick": number(&menu, "Draw") }, "ms": 600, "frames": true }));
     assert_eq!(strip["content"][1]["type"], "image", "{}", text_of(&strip));
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn scripts_and_downloads() {
+    let world = World::new("[download]\ndir = \"HOME/out\"\nmax_mb = 1\n[sites]\nblock = [\"localhost\"]\n");
+    let mut agent = world.agent();
+    agent.call("open", json!({ "url": world.url("shop.html"), "goal": "x" }));
+
+    // JavaScript: values of each kind, a promise, an error and the cap on length.
+    assert_eq!(agent.call("js", json!({ "code": "1 + 1" })), "2");
+    assert_eq!(
+        agent.call("js", json!({ "code": "({ total: 28, note: 'six/seven', paid: true, none: null })" })),
+        r#"{"total":28,"note":"six/seven","paid":true,"none":null}"#
+    );
+    assert_eq!(agent.call("js", json!({ "code": "Promise.resolve('later')" })), "later");
+    assert_eq!(agent.call("js", json!({ "code": "document.title" })), "Mug Shop");
+    assert_eq!(
+        agent.call("js", json!({ "code": "(() => { const a = {}; a.self = a; return a })()" })),
+        "[object Object]"
+    );
+    assert_eq!(agent.call("js", json!({ "code": "undefined" })), "undefined");
+    assert_has!(
+        agent.fails("js", json!({ "code": "nothingHere()" })),
+        "The page raised:",
+        "ReferenceError",
+        "nothingHere"
+    );
+    let cut = agent.call("js", json!({ "code": "'字'.repeat(50)", "max_chars": "10" }));
+    assert_eq!(
+        cut,
+        "字字字字字字字字字字\n(Cut at 10 characters; the whole value is 50 long. Ask for less, or give max_chars up to 20000.)"
+    );
+    let default_cut = agent.call("js", json!({ "code": "'x'.repeat(5000)" }));
+    assert!(
+        default_cut
+            .starts_with(&format!("{}\n(Cut at 4000 characters; the whole value is 5000 long.", "x".repeat(4000))),
+        "{default_cut}"
+    );
+    // It changes nothing in the page's address, and the block list still holds.
+    let list = agent.call("tabs", json!({}));
+    assert!(list.contains("shop.html"), "{list}");
+    assert_has!(
+        agent.fails("download", json!({ "url": format!("http://localhost:{}/files/report.txt", world.port) })),
+        "block list"
+    );
+
+    // Downloads: signed out, the file is refused and nothing is written.
+    let out = world.home.join("out");
+    assert_has!(agent.fails("download", json!({ "url": "/files/report.txt" })), "403 Forbidden", "Nothing was saved");
+    assert!(!out.exists());
+
+    // Signed in, the page's cookie goes with the fetch.
+    agent.call("open", json!({ "url": world.url("login.html"), "goal": "x" }));
+    assert_has!(agent.fails("download", json!({ "url": "/files/none.zip" })), "answered 404");
+    assert_has!(
+        agent.fails("download", json!({ "url": "/files/big.bin" })),
+        "2097152 bytes, over the limit of 1 MB set by [download] max_mb",
+        "Nothing was saved"
+    );
+    let saved = agent.call("download", json!({ "url": "/files/report.txt" }));
+    let saved = saved.strip_prefix("Saved ").unwrap().split(" (").next().unwrap().to_owned();
+    assert!(saved.ends_with("/out/Report.txt"), "{saved}");
+    assert_eq!(fs::read(&saved).unwrap(), REPORT);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // The same file again is kept beside the first.
+    let again = agent.call("download", json!({ "url": world.url("files/report.txt") }));
+    assert!(again.contains("/out/Report-2.txt ("), "{again}");
+    let files: Vec<_> = fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files.len(), 2, "{files:?}");
 }

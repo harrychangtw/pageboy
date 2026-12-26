@@ -388,7 +388,10 @@ impl<T> Evaluated<T> {
     pub fn into_value(self) -> Result<T> {
         if let Some(details) = self.exception_details {
             let text = details["exception"]["description"].as_str().or(details["text"].as_str());
-            bail!("the page raised an error: {}", text.unwrap_or("unknown"));
+            bail!(
+                "the page raised an error: {}",
+                crate::snapshot::cut(text.unwrap_or("unknown").lines().next().unwrap_or("unknown"), 300)
+            );
         }
         self.result.value.context("the page returned nothing")
     }

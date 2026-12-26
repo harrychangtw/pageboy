@@ -3,6 +3,7 @@
 mod act;
 mod browser;
 mod config;
+mod download;
 mod host;
 mod link;
 mod mcp;

@@ -16,6 +16,7 @@ pub struct Config {
     pub agent: Agent,
     pub menu: Menu,
     pub sites: Sites,
+    pub download: Download,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -86,6 +87,21 @@ impl Default for Menu {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Download {
+    /// The folder files are saved in. A leading `~/` means your home folder.
+    pub dir: String,
+    /// The most one file may be, in megabytes.
+    pub max_mb: u64,
+}
+
+impl Default for Download {
+    fn default() -> Self {
+        Download { dir: "~/Downloads/Carte".into(), max_mb: 200 }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sites {
@@ -107,6 +123,9 @@ impl Config {
         let config: Config = toml::from_str(text)?;
         if config.menu.size == 0 || config.menu.page_chars < 1000 || config.menu.max_parts == 0 {
             bail!("[menu] needs size and max_parts of at least 1, and page_chars of at least 1000");
+        }
+        if config.download.dir.trim().is_empty() || config.download.max_mb == 0 {
+            bail!("[download] needs a dir and max_mb of at least 1");
         }
         Ok(config)
     }
@@ -165,6 +184,7 @@ mod tests {
     fn misspelt_settings_are_refused() {
         assert!(Config::parse("[menu]\nsizes = 3").is_err());
         assert!(Config::parse("[menu]\nsize = 0").is_err());
+        assert!(Config::parse("[download]\nmax_mb = 0").is_err());
     }
 
     #[test]

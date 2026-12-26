@@ -31,3 +31,7 @@ max_parts = 4
 
 [sites]
 block = []            # for example ["mybank.com"]; subdomains are included
+
+[download]
+dir = "~/Downloads/Carte"  # where download saves files
+max_mb = 200               # larger files are refused

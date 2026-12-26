@@ -2,9 +2,9 @@
 
 use crate::{
     act::{self, Element, Mouse},
-    browser::{Browser, Tab},
+    browser::{Browser, Evaluated, Tab},
     config::Config,
-    menu,
+    download, menu,
     model::Client,
     motion::Recording,
     pictures,
@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -113,6 +114,20 @@ pub struct Tabs {
     close: Option<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Js {
+    code: String,
+    #[serde(default, deserialize_with = "number")]
+    max_chars: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    url: String,
+}
+
 /// Models often send numbers as text.
 fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     #[derive(Deserialize)]
@@ -166,6 +181,8 @@ impl Tools {
             "look" => self.look(parse(args)?).await,
             "motion" => self.motion(parse(args)?).await,
             "tabs" => self.tabs(parse(args)?).await,
+            "js" => self.js(parse(args)?).await,
+            "download" => self.download(parse(args)?).await,
             _ => bail!("there is no tool called {name}"),
         }
     }
@@ -516,6 +533,73 @@ impl Tools {
         Ok(output)
     }
 
+    /// Runs what the agent asked for in the page, and returns its value as text.
+    async fn js(&mut self, args: Js) -> Output {
+        const MOST: usize = 20_000;
+        let tab = self.usable_tab().await?;
+        let most = args.max_chars.map_or(4_000, |n| (n as usize).min(MOST));
+        let script = include_str!("js/evaluate.js")
+            .replace("CARTE_MAX", &most.to_string())
+            .replace("CARTE_EXPRESSION", &args.code);
+        let reply: Evaluated<Reply> = self.browser.cdp(tab, None, "Runtime.evaluate", evaluate(&script)).await?;
+        let reply = reply.into_value()?;
+        if let Some(error) = reply.error {
+            bail!("The page raised: {}", cut(&error, 400));
+        }
+        text(reply.shown(most, MOST))
+    }
+
+    /// Saves a file the page fetches with its own session. The bytes are
+    /// written only once they are all here, so a failed download leaves nothing
+    /// behind.
+    async fn download(&mut self, args: Download) -> Output {
+        const PART: usize = 1 << 20;
+        let page = self.tab_info().await?;
+        self.config.sites.check(&page.url)?;
+        // A relative address is one of the page's own, where its session
+        // cookies are sent without being asked.
+        let url = Url::parse(&page.url)?.join(&args.url)?;
+        self.config.sites.check(url.as_str())?;
+        let limit = self.config.download.max_mb;
+        let most = usize::try_from(limit * 1_000_000).unwrap_or(usize::MAX);
+        let script = fetch_script(url.as_str(), most);
+        let fetched: Evaluated<Fetched> =
+            self.browser.cdp(page.tab, None, "Runtime.evaluate", evaluate(&script)).await?;
+        let fetched = fetched.into_value()?;
+        if let Some(why) = fetched.refused(&url, &page.url, most, limit) {
+            bail!("{why}");
+        }
+        let size = fetched.size.context("the page did not say how large the file is")?;
+        let name = download::filename(fetched.disposition.as_deref(), url.as_str());
+        let folder = download::folder(&self.config.download.dir)?;
+        let mut bytes = vec![0; size];
+        for from in (0..size).step_by(PART) {
+            let to = (from + PART).min(size);
+            let script = include_str!("js/part.js")
+                .replace("CARTE_FROM", &from.to_string())
+                .replace("CARTE_TO", &to.to_string());
+            let part = self
+                .browser
+                .cdp::<Evaluated<Part>>(page.tab, None, "Runtime.evaluate", evaluate(&script))
+                .await?
+                .into_value()?;
+            let decoded = BASE64_STANDARD.decode(&part.data).context("the page sent a damaged part of the file")?;
+            if decoded.len() != to - from || part.size != size {
+                let _ = self.release(page.tab).await;
+                bail!("The page no longer holds the file it fetched, so nothing was saved.");
+            }
+            bytes[from..to].copy_from_slice(&decoded);
+        }
+        let _ = self.release(page.tab).await;
+        let path = download::save(&folder, &name, &bytes)?;
+        let kind = fetched.content_type.filter(|t| !t.is_empty()).unwrap_or("no content type given".into());
+        text(format!("Saved {} ({} bytes, {})", path.display(), bytes.len(), kind))
+    }
+
+    async fn release(&self, tab: i64) -> Result<()> {
+        self.browser.run(tab, None, "Runtime.evaluate", evaluate(include_str!("js/release.js"))).await
+    }
+
     async fn tabs(&mut self, args: Tabs) -> Output {
         if let Some(tab) = args.close.map(i64::from) {
             self.browser.close(tab).await?;
@@ -820,6 +904,81 @@ struct Before {
     goal: String,
 }
 
+/// A `Runtime.evaluate` that waits for what the script returns.
+fn evaluate(script: &str) -> Value {
+    json!({ "expression": script, "awaitPromise": true, "returnByValue": true })
+}
+
+fn fetch_script(url: &str, most: usize) -> String {
+    include_str!("js/fetch.js").replace("CARTE_MAX", &most.to_string()).replace("CARTE_URL", &json!(url).to_string())
+}
+
+/// What `evaluate.js` hands back.
+#[derive(Deserialize)]
+struct Reply {
+    text: Option<String>,
+    /// How long the whole value was, when it was cut in the page.
+    total: Option<usize>,
+    error: Option<String>,
+}
+
+/// What `fetch.js` hands back.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fetched {
+    #[serde(default)]
+    status: u16,
+    status_text: Option<String>,
+    content_type: Option<String>,
+    disposition: Option<String>,
+    /// The bytes read, once they are held on the page.
+    size: Option<usize>,
+    too_large: Option<usize>,
+    failed: Option<String>,
+}
+
+impl Reply {
+    /// The value as the agent sees it, with a line saying when it was cut.
+    fn shown(&self, most: usize, limit: usize) -> String {
+        let Some(total) = self.total else {
+            return self.text.clone().unwrap_or_default();
+        };
+        format!(
+            "{}\n(Cut at {most} characters; the whole value is {total} long. Ask for less, or give max_chars up to {limit}.)",
+            self.text.clone().unwrap_or_default()
+        )
+    }
+}
+
+impl Fetched {
+    /// Why nothing was saved, when nothing could be.
+    fn refused(&self, url: &Url, page: &str, most: usize, limit_mb: u64) -> Option<String> {
+        if let Some(why) = &self.failed {
+            return Some(format!(
+                "The page at {} could not fetch {url}: {why}. Either the server does not let this page read it (CORS), or the address is wrong.",
+                cut(page, 100)
+            ));
+        }
+        if let Some(n) = self.too_large.or(self.size.filter(|n| *n > most)) {
+            return Some(format!(
+                "{url} is {n} bytes, over the limit of {limit_mb} MB set by [download] max_mb. Nothing was saved."
+            ));
+        }
+        if !(200..300).contains(&self.status) {
+            let said = self.status_text.clone().filter(|s| !s.is_empty()).map_or(String::new(), |s| format!(" {s}"));
+            return Some(format!("The server answered {}{said} for {url}. Nothing was saved.", self.status));
+        }
+        None
+    }
+}
+
+/// What `part.js` hands back.
+#[derive(Deserialize)]
+struct Part {
+    size: usize,
+    data: String,
+}
+
 fn text(out: String) -> Output {
     Ok(vec![Content::Text(out.trim().replace("\n\n(", "\n("))])
 }
@@ -1086,12 +1245,100 @@ fn descriptions() -> Value {
                 "properties": { "switch_to": { "type": "integer" }, "close": { "type": "integer" } },
             },
         },
+        {
+            "name": "js",
+            "description": "Run JavaScript in the page and return its value as text. Runs as the page, so it acts as the user.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "An expression. Promises are awaited. Text comes back at most 4,000 characters by default." },
+                    "max_chars": { "type": "integer", "description": "The most to return, up to 20000." },
+                },
+                "required": ["code"],
+            },
+        },
+        {
+            "name": "download",
+            "description": "Save a file to Downloads/Carte, fetched by the page so its login goes with it. Says where it was saved.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Absolute, or relative to the page." },
+                },
+                "required": ["url"],
+            },
+            "annotations": { "readOnlyHint": false },
+        },
     ])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{rules_reason, shortened};
+    use super::{Fetched, Reply, rules_reason, shortened};
+    use reqwest::Url;
+    use serde_json::Value;
+    use serde_json::json;
+
+    #[test]
+    fn a_js_value_is_returned_whole_or_said_to_be_cut() {
+        let reply = |v: Value| serde_json::from_value::<Reply>(v).unwrap();
+        assert_eq!(reply(json!({ "text": "42" })).shown(4_000, 20_000), "42");
+        // The page cuts at characters; the answer says how long the whole value was.
+        let cut = reply(json!({ "text": "abcd", "total": 900, "cut": true })).shown(4, 20_000);
+        assert_eq!(
+            cut,
+            "abcd\n(Cut at 4 characters; the whole value is 900 long. Ask for less, or give max_chars up to 20000.)"
+        );
+        // A script that raised has no value to give.
+        assert!(reply(json!({ "error": "Error: boom" })).total.is_none());
+        assert_eq!(reply(json!({})).shown(4_000, 20_000), "");
+    }
+
+    #[test]
+    fn a_download_that_cannot_be_saved_says_why() {
+        let mut fetched: Fetched =
+            serde_json::from_value(json!({ "status": 200, "size": 12, "contentType": "text/plain" })).unwrap();
+        let url = Url::parse("https://x.test/files/1").unwrap();
+        assert_eq!(fetched.refused(&url, "https://x.test/", 1_000_000, 1), None);
+
+        fetched.too_large = Some(2_500_000);
+        assert_eq!(
+            fetched.refused(&url, "https://x.test/", 1_000_000, 1).unwrap(),
+            "https://x.test/files/1 is 2500000 bytes, over the limit of 1 MB set by [download] max_mb. Nothing was saved."
+        );
+        // A server that told no size beforehand is caught once the bytes are counted.
+        let counted: Fetched = serde_json::from_value(json!({ "status": 200, "size": 2_500_000 })).unwrap();
+        assert!(
+            counted
+                .refused(&url, "https://x.test/", 1_000_000, 1)
+                .unwrap()
+                .starts_with("https://x.test/files/1 is 2500000 bytes")
+        );
+
+        fetched.too_large = None;
+        fetched.size = Some(12);
+        fetched.status = 403;
+        fetched.status_text = Some("Forbidden".into());
+        assert_eq!(
+            fetched.refused(&url, "https://x.test/", 1_000_000, 1).unwrap(),
+            "The server answered 403 Forbidden for https://x.test/files/1. Nothing was saved."
+        );
+        fetched.status_text = Some(String::new());
+        assert_eq!(
+            fetched.refused(&url, "https://x.test/", 1_000_000, 1).unwrap(),
+            "The server answered 403 for https://x.test/files/1. Nothing was saved."
+        );
+        assert!(serde_json::from_value::<Fetched>(json!({ "status": 204 })).unwrap().refused(&url, "", 1, 1).is_none());
+
+        // A fetch the page was not allowed to make names both usual causes.
+        fetched.status = 200;
+        let failed: Fetched = serde_json::from_value(json!({ "failed": "Failed to fetch" })).unwrap();
+        let why = failed.refused(&url, "https://x.test/page", 1_000_000, 1).unwrap();
+        assert_eq!(
+            why,
+            "The page at https://x.test/page could not fetch https://x.test/files/1: Failed to fetch. Either the server does not let this page read it (CORS), or the address is wrong."
+        );
+    }
 
     #[test]
     fn a_long_answer_is_shortened_and_says_so() {
