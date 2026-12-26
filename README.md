@@ -253,8 +253,8 @@ read  {"path": "", "max_chars": 50000}              the whole document
 
 The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP,
 Chrome DevTools MCP and Claude in Chrome on three test pages. Each step was one scripted call, not chosen by a model. The
-numbers are the tokens the main agent then holds: its tool definitions once, then the three results. Claude in Chrome's answers
-include the timing scripts that were run beside each step.
+numbers are the tokens the main agent then holds. For the first three columns that is the tool definitions once, then the three
+results. Claude in Chrome's answers include the timing scripts that were run beside each step.
 
 | Page | Pageboy | Playwright MCP | Chrome DevTools MCP | Claude in Chrome |
 | --- | ---: | ---: | ---: | ---: |
@@ -310,9 +310,9 @@ and Chrome DevTools MCP (open the page, then read it) and one call for Pageboy.
 | Chrome DevTools MCP | 150 links with a filter box | 158 + 16 | 227 | 6 | 410 |
 | Chrome DevTools MCP | 2,000-row table with a filter box | 194 + 437 | 282 | 83 | 998 |
 
-Claude in Chrome was timed once per step, by the page itself. Opening the page, the first read and acting took 34,
-62 to 67 and 10 + 84 ms on the form, 69, 123 and 9 on the links page (the second read took 64 ms), and 122, 155 and
-13 on the table.
+Claude in Chrome was timed once per step, by the page itself. Opening the page, reading it and acting took 34,
+67 and 10 + 84 ms on the form (its second read took 62 ms), 69, 123 and 9 on the links page (its second read took
+64 ms), and 122, 155 and 13 on the table.
 
 How to read this:
 
