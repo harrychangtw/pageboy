@@ -260,11 +260,10 @@ results. Claude in Chrome's answers include the output lines of the timing scrip
 | --- | ---: | ---: | ---: | ---: |
 | Form | 1,495 | 5,882 | 9,284 | 750 |
 | 150 links with a filter box | 1,606 | 13,748 | 15,782 | 9,151 |
-| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 | 17,665, cut |
+| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 | 17,799, cut |
 
 Claude in Chrome was called one step at a time, and its column counts each answer in full: the page text, the lines
-that say what was done, and the list of open tabs. On the table it counts the read and the act only. Three things
-differ from the other columns:
+that say what was done, and the list of open tabs. Three things differ from the other columns:
 
 - Its tool definitions are not counted, because they were not saved, so each figure is a lower bound.
 - "Cut" means its read of the table stopped at 50,000 of 262,385 characters, at about row 390 of 2,000. It did not
