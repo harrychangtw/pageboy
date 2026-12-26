@@ -655,15 +655,15 @@ impl Tools {
     }
 
     async fn tabs(&mut self, args: Tabs) -> Output {
+        if args.switch_to.is_some() && args.tab.is_some() {
+            bail!("give switch_to or tab, not both.");
+        }
         if let Some(tab) = args.close.map(i64::from) {
             self.browser.close(tab).await?;
             self.session.forget(tab);
             self.current = self.current.filter(|c| *c != tab);
         }
         let tabs = self.browser.tabs().await?;
-        if args.switch_to.is_some() && args.tab.is_some() {
-            bail!("give switch_to or tab, not both.");
-        }
         if let Some(tab) = args.switch_to.or(args.tab).map(i64::from) {
             let shared: Vec<i64> = tabs.iter().map(|t| t.tab).collect();
             self.browser.show(pick(tab, &shared)?).await?;

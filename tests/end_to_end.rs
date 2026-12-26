@@ -470,7 +470,11 @@ fn explicit_tabs() {
     let listed = [a, b].iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     assert_has!(wrong, &format!("Tab {} isn't shared with you. Shared tabs: {listed}.", a + 1000));
     for tool in ["menu", "act", "read", "look", "motion"] {
-        let args = if tool == "act" { json!({ "steps": [{ "pick": 1 }], "tab": a + 1000 }) } else { json!({ "tab": a + 1000 }) };
+        let args = if tool == "act" {
+            json!({ "steps": [{ "pick": 1 }], "tab": a + 1000 })
+        } else {
+            json!({ "tab": a + 1000 })
+        };
         assert_has!(agent.fails(tool, args), "isn't shared with you");
     }
 
