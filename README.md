@@ -77,10 +77,10 @@ driven. **Cancel** on that bar also takes the tab back.
 | Tool | What it does |
 | --- | --- |
 | `open` | Opens an address, and returns a menu for the goal |
-| `menu` | A menu of the page as it is now. `look_for` reads the page again for something the last menu left out |
+| `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal or `look_for` |
 | `act` | Click, type, select, press, hover, scroll, answer dialogs. Several steps in one call, so a form takes one |
-| `read` | Answers a question about the page's text, or returns the text |
-| `look` | A screenshot, only when asked for: the window, the whole page, or one thing close up |
+| `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in 12,000-character pieces |
+| `look` | A screenshot, only when asked for: the window, the whole page, or one thing close up. Never more than 1,400 px on a side |
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists, switches and closes shared tabs |
 
@@ -106,6 +106,10 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
 - **Page text goes to your reader model.** Password fields are the exception: what's in them never leaves the browser.
 - **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
   the page. Its summary is still based on what the page says.
+- **What goes to the models.** A menu for a page sends the page's text, up to 40,000 characters at a time and at
+  most 4 times, to the reader. Asking `menu` again for a page that has not changed sends nothing: the menu made
+  before is given again, with its numbers. Scrolling counts as a change. A screenshot is about 2,600 tokens, a menu
+  with 12 entries about 900.
 - **Tool search.** Claude Code normally holds MCP tools back until its model searches for them. Self-hosted servers may
   not know that format, so Carte asks to have its tools loaded from the start.
 - **What Chrome lets Carte see.** The extension asks for `debugger`, `nativeMessaging`, `tabs`, `tabGroups`, `storage`
@@ -142,6 +146,7 @@ rules. On Linux without a screen, add `xvfb-run`. As root, set `CARTE_TEST_CHROM
 | `src/act.rs` | Mouse and keyboard |
 | `src/motion.rs`, `src/js/watch.js` | Measuring motion and putting it into words |
 | `src/tools.rs`, `src/mcp.rs` | What the agent sees |
+| `src/session.rs` | What the agent has been shown of each tab, and the menus kept for it |
 
 ## Where the ideas came from
 

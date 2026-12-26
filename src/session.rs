@@ -137,14 +137,14 @@ impl Session {
     /// The menu made before for this page, goal and search, if there is one.
     /// Its numbers still mean the same things, as nothing was removed since.
     fn cached(&mut self, tab: i64, page: &Page, goal: &str, look_for: Option<&str>) -> Option<String> {
+        let page = page.fingerprint();
         let menus = &mut self.seen.entry(tab).or_default().menus;
-        let found = menus
-            .iter()
-            .position(|m| m.look_for.as_deref() == look_for && m.goal == goal && m.page == page.fingerprint())?;
-        // Kept as the most recent.
+        let found = menus.iter().position(|m| m.look_for.as_deref() == look_for && m.goal == goal && m.page == page)?;
+        // Used again, so kept as the most recent.
+        let text = menus[found].text.clone();
         let menu = menus.remove(found);
         menus.push(menu);
-        Some(menus.last().map(|m| m.text.clone()).expect("just moved to the end"))
+        Some(text)
     }
 
     /// Gives an item its number, the one it had before if it had one.
