@@ -6,7 +6,7 @@
 
 /// A little above what is measured today. `tools/list` is sent with every request the agent makes.
 const TOOL_LIST: usize = 3700;
-const MENU: usize = 1900;
+const MENU: usize = 4000;
 const FOOTER: usize = 200;
 
 use crate::{
@@ -33,7 +33,7 @@ fn page(items: usize) -> Page {
         .map(|n| Item {
             key: NodeKey { session: None, backend: n as i64 },
             role: "button".into(),
-            name: format!("Download the quarterly report for region {n}, with all its appendices"),
+            name: "Download the quarterly report for the region, with all of its appendices".to_owned(),
             value: None,
             states: vec![],
             options: vec![],
@@ -51,15 +51,16 @@ fn page(items: usize) -> Page {
     }
 }
 
-/// One line per pick, as `offer` writes them.
-fn entries<'a>(page: &'a Page, picks: &'a [(usize, String)]) -> impl Iterator<Item = String> + 'a {
-    picks.iter().enumerate().map(move |(n, (index, note))| menu::entry(n as u32 + 1, &page.items[*index], note, true))
-}
-
-fn menu(page: &Page, choice: &Choice) -> usize {
+fn menu(page: &Page, choice: &Choice, first: u32) -> usize {
     let mut text =
         format!("{} ({}), tab 1\n", crate::snapshot::cut(&page.title, 80), crate::snapshot::cut(&page.url, 120));
-    text.push_str(&tools::menu_body(choice, entries(page, &choice.picks), page.items.len()));
+    let picks = (0..choice.picks.len()).map(|n| {
+        let (index, note) = &choice.picks[n];
+        let duplicate =
+            page.items.iter().filter(|i| i.role == "button" && i.name == page.items[*index].name).count() > 1;
+        menu::entry(first + n as u32, &page.items[*index], note, duplicate)
+    });
+    text.push_str(&tools::menu_body(choice, picks, page.items.len()));
     bytes(text.trim_end())
 }
 
@@ -76,13 +77,17 @@ fn tool_list() {
 #[test]
 fn menus() {
     let page = page(300);
-    let one = menu(&page, &choice(&"s".repeat(600), &"m".repeat(200), &[0, 1, 2], None));
-    println!("menu, one reader answer, 3 picks {one} bytes");
+    let size = crate::config::Menu::default().size;
+    let full = choice(&"s".repeat(600), &"m".repeat(200), &(0..size).collect::<Vec<_>>(), Some(&"r".repeat(120)));
+    let one = menu(&page, &full, 987);
+    println!("menu, {size} picks {one} bytes");
     assert!(one <= MENU, "the largest menu grew");
 
-    let parts = (0..4).map(|n| choice(&format!("{}{n}", "s".repeat(600)), &"m".repeat(200), &[n], None)).collect();
-    let merged = menu::merge(parts, 12);
-    let merged = menu(&page, &merged);
+    let parts = (0..4)
+        .map(|n| choice(&format!("{}{n}", "s".repeat(600)), &"m".repeat(200), &[3 * n, 3 * n + 1, 3 * n + 2], None))
+        .collect();
+    let merged = menu::merge(parts, size);
+    let merged = menu(&page, &Choice { missing: "m".repeat(200), ..merged }, 987);
     println!("menu, 4 parts merged {merged} bytes");
     assert!(merged <= MENU, "a merged menu is no larger than one answer's");
 

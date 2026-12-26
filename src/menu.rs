@@ -184,11 +184,16 @@ fn split(lines: Vec<String>, settings: &config::Menu) -> Vec<String> {
     parts.into_iter().map(|(part, _)| part).collect()
 }
 
-/// What is left to say when some parts of a long page could not be read, within
-/// the limit on such notes.
+/// The readers' note on what the page lacks, then that some parts of a long page
+/// could not be read, within the limit on such notes.
 fn unread(missing: &str, failure: &str) -> String {
     let reason = crate::tools::rules_reason(failure);
-    cut(format!("Part of this long page went unread ({reason}). {missing}").trim_end(), MISSING)
+    let note = if missing.trim().is_empty() {
+        format!("Part of this long page went unread ({reason}).")
+    } else {
+        format!("{missing} Part of this long page went unread ({reason}).")
+    };
+    cut(note.trim_end(), MISSING)
 }
 
 #[derive(Deserialize)]
@@ -448,10 +453,11 @@ mod tests {
     fn an_unread_part_is_said_in_short() {
         let short = unread("", "the reader failed: it timed out");
         assert_eq!(short, "Part of this long page went unread (the reader failed: it timed out).");
+        // The reader's own note comes first and keeps its 200 characters; the reason follows.
         let long = unread(&"m".repeat(200), &format!("the reader failed: {}\nmore", "x".repeat(300)));
         assert_eq!(long.chars().count(), 201);
         assert!(long.ends_with('…'));
-        assert!(long.starts_with("Part of this long page went unread (the reader failed: xxx"));
+        assert!(long.starts_with("mmmm"));
     }
 
     #[test]
