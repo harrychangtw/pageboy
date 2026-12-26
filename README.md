@@ -254,7 +254,7 @@ read  {"path": "", "max_chars": 50000}              the whole document
 The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP,
 Chrome DevTools MCP and Claude in Chrome on three test pages. Each step was one scripted call, not chosen by a model. The
 numbers are the tokens the main agent then holds. For the first three columns that is the tool definitions once, then the three
-results. Claude in Chrome's answers include the timing scripts that were run beside each step.
+results. Claude in Chrome's answers include the output lines of the timing scripts that were run beside each step.
 
 | Page | Pageboy | Playwright MCP | Chrome DevTools MCP | Claude in Chrome |
 | --- | ---: | ---: | ---: | ---: |
@@ -294,8 +294,8 @@ Some things to keep in mind:
 
 ### How long a call takes
 
-The same three steps were timed in a later run, with Claude in Chrome left out of this table. Each figure is the median of
-5 rounds, in milliseconds, as measured by the program that made the call. "First view" is two calls for Playwright MCP
+The same three steps were timed in a later run, with Claude in Chrome left out of this table. That run used a
+Pageboy build with all 11 tools. Each figure is the median of 5 rounds, in milliseconds, as measured by the program that made the call. "First view" is two calls for Playwright MCP
 and Chrome DevTools MCP (open the page, then read it) and one call for Pageboy.
 
 | Arm | Page | First view | Act | Second view | Whole flow |
@@ -316,14 +316,15 @@ Claude in Chrome was timed once per step, by the page itself. Opening the page, 
 
 How to read this:
 
-- **Pageboy is the lightest of the three scripted tools, but not the fastest on every call.** Its `act` takes about
-  300 ms even for one typed
-  word, and 2.4 s on the table. Opening the table takes 1.3 s. Its whole flow takes about 0.6 s on each small page:
+- **Pageboy is the lightest in tokens of the three scripted tools, but not the fastest on every call.** Its `act`
+  takes about 300 ms even for one typed word, and 2.4 s on the table. Opening the table takes 1.3 s. Its whole flow takes about 0.6 s on each small page:
   close to the scripted tools on the form (0.6 s and 0.7 s) and slower on the links page (0.1 s and 0.4 s). On the
   table it takes 3.9 s, against 0.8 s and 1.0 s.
 - **Pageboy's times are a lower bound.** They were measured with a stand-in reader that answers at once. A real
   reader model adds its own time to every figure.
 - **No model's thinking time is in any figure**, and no model chose the calls.
+- **The calls were timed on a laptop in use.** Playwright MCP and Chrome DevTools MCP kept one browser session open
+  across the rounds, so their pages were already cached. Pageboy opened a new tab for each round.
 - **Claude in Chrome's times are not comparable with the table.** They are one sample each, measured inside the page
   and without the trip back to the agent. So this table does not say which tool is fastest from start to finish.
 
