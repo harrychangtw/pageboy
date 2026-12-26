@@ -253,26 +253,26 @@ read  {"path": "", "max_chars": 50000}              the whole document
 
 The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP,
 Chrome DevTools MCP and Claude in Chrome on three test pages. Each step was one scripted call, not chosen by a model. The
-numbers are the tokens the main agent then holds: its tool definitions once, then the three results.
+numbers are the tokens the main agent then holds: its tool definitions once, then the three results. Claude in Chrome's answers
+include the timing scripts that were run beside each step.
 
-| Page | Pageboy | Playwright MCP | Chrome DevTools MCP | Claude in Chrome, `read_page` only |
+| Page | Pageboy | Playwright MCP | Chrome DevTools MCP | Claude in Chrome |
 | --- | ---: | ---: | ---: | ---: |
-| Form | 1,495 | 5,882 | 9,284 | 230 |
-| 150 links with a filter box | 1,606 | 13,748 | 15,782 | 4,456 |
-| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 | 17,489, cut |
+| Form | 1,495 | 5,882 | 9,284 | 750 |
+| 150 links with a filter box | 1,606 | 13,748 | 15,782 | 9,151 |
+| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 | 17,665, cut |
 
-The last column is not the whole of what Claude in Chrome puts in the context:
+Claude in Chrome was called one step at a time, and its column counts each answer in full: the page text, the lines
+that say what was done, and the list of open tabs. Its figures are lower bounds, and three things differ from the other
+columns:
 
-- It covers only what its `read_page` tool returned. Tool definitions are not counted, and neither are its short
-  answers to actions.
-- It was driven through Claude in Chrome's MCP tools, as a terminal agent calls them. Its side panel agent was not
-  measured.
-- The figures were rebuilt from the page text in the format the tool was seen to use, because its raw answers were not
-  saved.
-- "Cut" means `read_page` stopped at 50,000 of 262,385 characters, at about row 390 of 2,000. It did not read the
-  whole table the other three did.
-- Its second read of the links page is not smaller: the filter hides links instead of removing them, and `read_page`
+- Its tool definitions are not counted, because they were not saved.
+- "Cut" means its read of the table stopped at 50,000 of 262,385 characters, at about row 390 of 2,000. It did not
+  read the whole table the other three did, and there was no second read of the table.
+- Its second read of the links page is not smaller: the filter hides links instead of removing them, and the read
   keeps hidden elements.
+
+It was driven through its MCP tools, as a terminal agent calls them. Its side panel agent was not measured.
 
 The tool definitions alone are 1,357 tokens for Pageboy's 9 tools at the time (11 now), 4,720 for Playwright MCP's 25 and 8,444 for Chrome
 DevTools MCP's 38.
@@ -288,7 +288,7 @@ Some things to keep in mind:
 - The counts come from one tokenizer (`o200k_base`), not from Claude's, so they are approximations. No model reasoning is
   counted.
 - Measured on 2026-12-26 with a Pageboy built before `upload` and `search` were added, against
-  Playwright MCP 0.0.88, Chrome DevTools MCP 1.17.0 and the MCP tools of Claude in Chrome (extension 1.0.124), and
+  Playwright MCP 0.0.88, Chrome DevTools MCP 1.17.0 and Claude in Chrome (extension 1.0.124, its MCP tools), and
   with Pageboy set not to send screenshots. A client that serializes tool definitions or results differently will
   count a little more or less.
 
