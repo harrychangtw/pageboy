@@ -1,0 +1,145 @@
+//! What the agent has been shown of each tab: the last page, the meaning of
+//! its menu numbers, and its goal.
+
+use crate::{
+    config, menu,
+    model::Client,
+    snapshot::{NodeKey, Page, cut},
+};
+use std::collections::HashMap;
+
+/// What a menu number stands for.
+#[derive(Clone)]
+pub struct Offered {
+    pub key: NodeKey,
+    pub role: String,
+    pub name: String,
+    pub context: Option<String>,
+}
+
+#[derive(Default)]
+struct Seen {
+    page: Page,
+    goal: String,
+    offered: HashMap<u32, Offered>,
+    numbers: HashMap<NodeKey, u32>,
+}
+
+#[derive(Default)]
+pub struct Session {
+    seen: HashMap<i64, Seen>,
+    /// The last menu number given out. None is ever reused, in any tab, so an
+    /// old number can't hit a new thing.
+    last_number: u32,
+}
+
+impl Session {
+    pub fn forget(&mut self, tab: i64) {
+        self.seen.remove(&tab);
+    }
+
+    pub fn goal(&self, tab: i64) -> String {
+        self.seen.get(&tab).map_or_else(String::new, |s| s.goal.clone())
+    }
+
+    /// Sets the tab's goal, and says whether that changed it.
+    pub fn set_goal(&mut self, tab: i64, goal: String) -> bool {
+        let seen = self.seen.entry(tab).or_default();
+        let changed = seen.goal != goal;
+        seen.goal = goal;
+        changed
+    }
+
+    /// The page the agent was last told about.
+    pub fn page(&self, tab: i64) -> Page {
+        self.seen.get(&tab).map_or_else(Page::default, |s| s.page.clone())
+    }
+
+    pub fn note_page(&mut self, tab: i64, page: Page) {
+        self.seen.entry(tab).or_default().page = page;
+    }
+
+    /// What a menu number stands for.
+    pub fn offered(&self, tab: i64, pick: u32) -> anyhow::Result<Offered> {
+        if let Some(offered) = self.seen.get(&tab).and_then(|s| s.offered.get(&pick)) {
+            return Ok(offered.clone());
+        }
+        match self.seen.iter().find(|(_, seen)| seen.offered.contains_key(&pick)) {
+            Some((other, _)) => anyhow::bail!(
+                "{pick} is on the menu of tab {other}, and the current tab is {tab}. Switch with tabs first."
+            ),
+            None => anyhow::bail!("{pick} was never on a menu. Call menu to get one."),
+        }
+    }
+
+    /// A menu number now stands for this element, found again after a redraw.
+    pub fn rebind(&mut self, tab: i64, pick: u32, offered: &Offered) {
+        let seen = self.seen.entry(tab).or_default();
+        seen.numbers.insert(offered.key.clone(), pick);
+        seen.offered.insert(pick, offered.clone());
+    }
+
+    /// The menu for a page as it was captured: asks the reader, or gives the
+    /// menu made before for the same page, goal and search.
+    pub async fn menu(
+        &mut self,
+        reader: Option<&Client>,
+        settings: &config::Menu,
+        tab: i64,
+        page: &Page,
+        look_for: Option<&str>,
+    ) -> String {
+        let goal = match self.goal(tab) {
+            g if g.is_empty() => "Get an overview of what this page is for and what can be done on it.".to_owned(),
+            g => g,
+        };
+        let choice = menu::choose(reader, settings, page, &goal, look_for).await;
+        let mut out = format!("{} ({}), tab {tab}\n", cut(&page.title, 80), cut(&page.url, 120));
+        let picks = choice.picks.iter().map(|(index, note)| self.offer(tab, page, *index, note));
+        out.push_str(&crate::tools::menu_body(&choice, picks, page.items.len()));
+        self.note_page(tab, page.clone());
+        out.trim_end().to_owned()
+    }
+
+    /// Gives an item its number, the one it had before if it had one.
+    fn offer(&mut self, tab: i64, page: &Page, index: usize, note: &str) -> String {
+        let item = &page.items[index];
+        let duplicate = page.items.iter().filter(|i| i.role == item.role && i.name == item.name).count() > 1;
+        let next = self.last_number + 1;
+        let seen = self.seen.entry(tab).or_default();
+        let number = *seen.numbers.entry(item.key.clone()).or_insert(next);
+        let offered = Offered {
+            key: item.key.clone(),
+            role: item.role.clone(),
+            name: item.name.clone(),
+            context: item.context.clone(),
+        };
+        seen.offered.insert(number, offered);
+        self.last_number = self.last_number.max(number);
+        menu::entry(number, item, note, duplicate)
+    }
+
+    /// Numbers a few things that have just appeared, without asking the reader.
+    pub fn new_items(&mut self, tab: i64, new: &[usize]) -> String {
+        let seen = self.seen.remove(&tab).unwrap_or_default();
+        let mut lines: Vec<_> = new.iter().take(8).map(|&i| self.offer(tab, &seen.page, i, "")).collect();
+        if new.len() > 8 {
+            lines.push(format!("({} more; ask menu)", new.len() - 8));
+        }
+        self.seen.insert(tab, seen);
+        lines.join("\n")
+    }
+
+    /// Says what a step changed in things that were already there, each on a line
+    /// of its own. What was just typed needs no repeating.
+    pub fn changes(&mut self, tab: i64, _before: &Page, after: &Page, changed: &[usize], typed: &[u32]) -> String {
+        let numbers = &self.seen.entry(tab).or_default().numbers;
+        let mut out = String::new();
+        for &index in changed.iter().take(10) {
+            if let Some(number) = numbers.get(&after.items[index].key).filter(|n| !typed.contains(n)) {
+                out.push_str(&format!("\n{number} is now: {}", after.items[index].settled()));
+            }
+        }
+        out
+    }
+}

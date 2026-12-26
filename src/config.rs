@@ -103,7 +103,7 @@ impl Config {
         }
     }
 
-    fn parse(text: &str) -> Result<Config> {
+    pub(crate) fn parse(text: &str) -> Result<Config> {
         let config: Config = toml::from_str(text)?;
         if config.menu.size == 0 || config.menu.page_chars < 1000 || config.menu.max_parts == 0 {
             bail!("[menu] needs size and max_parts of at least 1, and page_chars of at least 1000");

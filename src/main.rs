@@ -6,11 +6,14 @@ mod config;
 mod host;
 mod link;
 mod mcp;
+#[cfg(test)]
+mod measure;
 mod menu;
 mod model;
 mod motion;
 mod paths;
 mod pictures;
+mod session;
 mod setup;
 #[cfg(test)]
 mod sizes;

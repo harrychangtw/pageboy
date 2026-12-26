@@ -8,7 +8,8 @@ use crate::{
     model::Client,
     motion::Recording,
     pictures,
-    snapshot::{self, Item, NodeKey, Page, Piece, cut},
+    session::{Offered, Session},
+    snapshot::{self, Item, Page, Piece, cut},
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -131,34 +132,13 @@ fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Erro
     }
 }
 
-/// What a menu number stands for.
-#[derive(Clone)]
-struct Offered {
-    key: NodeKey,
-    role: String,
-    name: String,
-    context: Option<String>,
-}
-
-/// What the agent has been shown of one tab.
-#[derive(Default)]
-struct Seen {
-    page: Page,
-    goal: String,
-    offered: HashMap<u32, Offered>,
-    numbers: HashMap<NodeKey, u32>,
-}
-
 pub struct Tools {
     config: Config,
     browser: Arc<Browser>,
     reader: Option<Client>,
     vision: Option<Client>,
     current: Option<i64>,
-    seen: HashMap<i64, Seen>,
-    /// The last menu number given out. None is ever reused, in any tab, so an
-    /// old number can't hit a new thing.
-    last_number: u32,
+    session: Session,
 }
 
 impl Tools {
@@ -169,8 +149,7 @@ impl Tools {
             reader: client(&config.reader).context("[reader]")?,
             vision: client(&config.vision).context("[vision]")?,
             current: None,
-            seen: HashMap::new(),
-            last_number: 0,
+            session: Session::default(),
             config,
         })
     }
@@ -289,25 +268,15 @@ impl Tools {
         if !difference.big {
             // What was just typed needs no repeating. Anything else that changed does.
             let typed: Vec<_> = args.steps.iter().filter(|s| s.text.is_some()).filter_map(|s| s.pick).collect();
-            for &index in difference.changed_items.iter().take(10) {
-                if let Some(number) = self.seen(tab).numbers.get(&page.items[index].key).filter(|n| !typed.contains(n))
-                {
-                    out.push_str(&format!("\n{number} is now: {}", page.items[index].settled()));
-                }
-            }
+            out.push_str(&self.session.changes(tab, &before.page, &page, &difference.changed_items, &typed));
         }
-        let new_goal = args.goal.is_some_and(|g| {
-            self.seen(tab).goal != g && {
-                self.seen(tab).goal = g;
-                true
-            }
-        });
+        let new_goal = args.goal.is_some_and(|g| self.session.set_goal(tab, g));
         if difference.big || new_goal {
             out.push('\n');
-            out.push_str(&self.make_menu(tab, page, None).await);
+            out.push_str(&self.make_menu(tab, &page, None).await?);
         } else {
-            self.seen(tab).page = page;
-            let extra = self.offer_new(tab, &difference.new_items);
+            self.session.note_page(tab, page);
+            let extra = self.session.new_items(tab, &difference.new_items);
             if !extra.is_empty() {
                 out.push_str(&format!("\nNew here:\n{extra}"));
             }
@@ -348,7 +317,7 @@ impl Tools {
         self.browser.show(tab).await?;
         let mut params = json!({ "format": "jpeg", "quality": 85 });
         if let Some(pick) = args.pick {
-            let offered = self.offered(tab, pick)?;
+            let offered = self.session.offered(tab, pick)?;
             let found = Element::find(&self.browser, tab, &offered.key).await;
             let element = found.map_err(|_| anyhow::anyhow!("{pick} is no longer on the page."))?;
             let [x, y, w, h] = element.area().await?;
@@ -536,9 +505,9 @@ impl Tools {
         // The step may have changed the page, so say what can be done now.
         if args.step.is_some() {
             let page = self.page(tab).await?;
-            let difference = Difference::between(&self.seen(tab).page, &page);
-            self.seen(tab).page = page;
-            let extra = self.offer_new(tab, &difference.new_items);
+            let difference = Difference::between(&self.session.page(tab), &page);
+            self.session.note_page(tab, page.clone());
+            let extra = self.session.new_items(tab, &difference.new_items);
             if !extra.is_empty() {
                 output.push(Content::Text(format!("New here:\n{extra}")));
             }
@@ -549,7 +518,7 @@ impl Tools {
     async fn tabs(&mut self, args: Tabs) -> Output {
         if let Some(tab) = args.close.map(i64::from) {
             self.browser.close(tab).await?;
-            self.seen.remove(&tab);
+            self.session.forget(tab);
             self.current = self.current.filter(|c| *c != tab);
         }
         let tabs = self.browser.tabs().await?;
@@ -723,7 +692,7 @@ impl Tools {
     /// Finds what a menu number stands for. If the page has redrawn itself with
     /// new elements, looks for the one that is plainly the same thing.
     async fn element_key(&mut self, tab: i64, pick: u32) -> Result<(bool, Offered)> {
-        let offered = self.offered(tab, pick)?;
+        let offered = self.session.offered(tab, pick)?;
         if Element::find(&self.browser, tab, &offered.key).await.is_ok() {
             return Ok((false, offered));
         }
@@ -747,26 +716,8 @@ impl Tools {
             );
         };
         let offered = Offered { key: same.key.clone(), ..offered };
-        let seen = self.seen(tab);
-        seen.numbers.insert(offered.key.clone(), pick);
-        seen.offered.insert(pick, offered.clone());
+        self.session.rebind(tab, pick, &offered);
         Ok((true, offered))
-    }
-
-    fn offered(&mut self, tab: i64, pick: u32) -> Result<Offered> {
-        if let Some(offered) = self.seen(tab).offered.get(&pick) {
-            return Ok(offered.clone());
-        }
-        match self.seen.iter().find(|(_, seen)| seen.offered.contains_key(&pick)) {
-            Some((other, _)) => {
-                bail!("{pick} is on the menu of tab {other}, and the current tab is {tab}. Switch with tabs first.")
-            }
-            None => bail!("{pick} was never on a menu. Call menu to get one."),
-        }
-    }
-
-    fn seen(&mut self, tab: i64) -> &mut Seen {
-        self.seen.entry(tab).or_default()
     }
 
     async fn fresh_menu(&mut self, tab: i64, goal: Option<String>, look_for: Option<String>) -> Output {
@@ -774,52 +725,14 @@ impl Tools {
             return text(describe_dialog(&dialog));
         }
         if let Some(goal) = goal {
-            self.seen(tab).goal = goal;
+            self.session.set_goal(tab, goal);
         }
         let page = self.page(tab).await?;
-        text(self.make_menu(tab, page, look_for.as_deref()).await)
+        text(self.make_menu(tab, &page, look_for.as_deref()).await?)
     }
 
-    async fn make_menu(&mut self, tab: i64, page: Page, look_for: Option<&str>) -> String {
-        let goal = match self.seen(tab).goal.clone() {
-            g if g.is_empty() => "Get an overview of what this page is for and what can be done on it.".to_owned(),
-            g => g,
-        };
-        let choice = menu::choose(self.reader.as_ref(), &self.config.menu, &page, &goal, look_for).await;
-        let mut out = format!("{} ({}), tab {tab}\n", cut(&page.title, 80), cut(&page.url, 120));
-        let picks = choice.picks.iter().map(|(index, note)| self.offer(tab, &page, *index, note));
-        out.push_str(&menu_body(&choice, picks, page.items.len()));
-        self.seen(tab).page = page;
-        out.trim_end().to_owned()
-    }
-
-    /// Gives an item its number, the one it had before if it had one.
-    fn offer(&mut self, tab: i64, page: &Page, index: usize, note: &str) -> String {
-        let item = &page.items[index];
-        let duplicate = page.items.iter().filter(|i| i.role == item.role && i.name == item.name).count() > 1;
-        let next = self.last_number + 1;
-        let seen = self.seen(tab);
-        let number = *seen.numbers.entry(item.key.clone()).or_insert(next);
-        let offered = Offered {
-            key: item.key.clone(),
-            role: item.role.clone(),
-            name: item.name.clone(),
-            context: item.context.clone(),
-        };
-        seen.offered.insert(number, offered);
-        self.last_number = self.last_number.max(number);
-        menu::entry(number, item, note, duplicate)
-    }
-
-    /// Numbers a few things that have just appeared, without asking the reader.
-    fn offer_new(&mut self, tab: i64, new: &[usize]) -> String {
-        let page = std::mem::take(&mut self.seen(tab).page);
-        let mut lines: Vec<_> = new.iter().take(8).map(|&i| self.offer(tab, &page, i, "")).collect();
-        if new.len() > 8 {
-            lines.push(format!("({} more; ask menu)", new.len() - 8));
-        }
-        self.seen(tab).page = page;
-        lines.join("\n")
+    async fn make_menu(&mut self, tab: i64, page: &Page, look_for: Option<&str>) -> Result<String> {
+        Ok(self.session.menu(self.reader.as_ref(), &self.config.menu, tab, page, look_for).await)
     }
 
     async fn show_or_tell(&self, jpeg: Vec<u8>, question: Option<&str>, about: &str) -> Output {
@@ -893,9 +806,9 @@ impl Tools {
     }
 
     async fn capture(&mut self, tab: i64) -> Result<Before> {
-        let goal = self.seen(tab).goal.clone();
+        let goal = self.session.goal(tab);
         if self.browser.dialog(tab).is_some() {
-            return Ok(Before { page: self.seen(tab).page.clone(), goal });
+            return Ok(Before { page: self.session.page(tab), goal });
         }
         Ok(Before { page: self.page(tab).await?, goal })
     }
@@ -921,18 +834,18 @@ fn describe_dialog(dialog: &crate::browser::Dialog) -> String {
 }
 
 /// What a step did to the page.
-struct Difference {
+pub(crate) struct Difference {
     new_text: Vec<String>,
     gone: usize,
     new_items: Vec<usize>,
     /// Things that were there before, with another name, value or state.
-    changed_items: Vec<usize>,
+    pub(crate) changed_items: Vec<usize>,
     /// So much is different that the old menu is of no use.
     big: bool,
 }
 
 impl Difference {
-    fn between(before: &Page, after: &Page) -> Difference {
+    pub(crate) fn between(before: &Page, after: &Page) -> Difference {
         let mut old: HashMap<String, usize> = HashMap::new();
         for line in &before.lines {
             *old.entry(words(before, line)).or_default() += 1;
@@ -967,7 +880,7 @@ impl Difference {
         }
     }
 
-    fn describe(&self, before: &Page, after: &Page) -> String {
+    pub(crate) fn describe(&self, before: &Page, after: &Page) -> String {
         if before.url != after.url {
             return format!("The page is now {}", cut(&after.url, 120));
         }
