@@ -1675,7 +1675,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "upload",
-            "description": "Put files from this Mac on a page's file field, as if picked by hand.",
+            "description": "Put files from your computer on a page's file field, as if picked by hand.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

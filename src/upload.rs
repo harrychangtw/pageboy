@@ -1,4 +1,4 @@
-//! Putting files from this Mac into a page's file field. Chrome is told which
+//! Putting files from your computer into a page's file field. Chrome is told which
 //! files to hold, as if the user had picked them, so their contents never pass
 //! through Pageboy, its answers or its logs.
 
