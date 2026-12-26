@@ -92,13 +92,15 @@ async fn accept(listener: UnixListener, clients: Clients, to_extension: mpsc::Un
     for client in 1.. {
         let (stream, _) = listener.accept().await?;
         let (tx, rx) = mpsc::unbounded_channel();
-        let _ = tx.send(format!("{{\"welcome\":\"c{client}\"}}\n").into_bytes().into());
+        let _ = tx.send(format!("{{\"welcome\":\"c{client}\",\"remote\":1}}\n").into_bytes().into());
         clients.lock().await.insert(client, tx.clone());
         let (clients, to_extension) = (clients.clone(), to_extension.clone());
         tokio::spawn(async move {
             let _ = serve(client, stream, tx, rx, &to_extension).await;
             let mut clients = clients.lock().await;
             clients.remove(&client);
+            // A remote session ends with its connection, and only this program sees that close.
+            let _ = to_extension.send(format!(r#"{{"id":"host","op":"gone","left":"c{client}"}}"#).into_bytes());
             if clients.is_empty() {
                 let _ = to_extension.send(br#"{"id":"host","op":"idle"}"#.to_vec());
             }

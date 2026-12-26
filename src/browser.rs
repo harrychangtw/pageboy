@@ -60,17 +60,34 @@ pub struct Browser {
     changed: Arc<Notify>,
     events: broadcast::Sender<Arc<Event>>,
     inbox: mpsc::UnboundedSender<Event>,
+    /// Set for a remote session: which stretch of the agent's control this is for. The connection it was made
+    /// with is then the only one it uses, since a new one would need the user's consent.
+    epoch: Option<u64>,
 }
 
 impl Browser {
     pub fn new() -> Arc<Browser> {
+        Browser::start(None, None)
+    }
+
+    /// A browser for one stretch of a remote agent's control. Its events are passed on with `hear`.
+    pub fn remote(link: Arc<Link>, epoch: u64) -> Arc<Browser> {
+        Browser::start(Some(link), Some(epoch))
+    }
+
+    pub fn hear(&self, event: Event) {
+        let _ = self.inbox.send(event);
+    }
+
+    fn start(link: Option<Arc<Link>>, epoch: Option<u64>) -> Arc<Browser> {
         let (inbox, mut incoming) = mpsc::unbounded_channel();
         let browser = Arc::new(Browser {
-            link: Default::default(),
+            link: tokio::sync::Mutex::new(link),
             state: Default::default(),
             changed: Default::default(),
             events: broadcast::channel(1024).0,
             inbox,
+            epoch,
         });
         let weak = Arc::downgrade(&browser);
         tokio::spawn(async move {
@@ -89,6 +106,9 @@ impl Browser {
         if let Some(link) = link.as_ref().filter(|l| l.alive()) {
             return Ok(link.clone());
         }
+        if self.epoch.is_some() {
+            bail!("The remote session is over.");
+        }
         self.state.lock().unwrap().tabs.clear();
         // Chrome restarts the extension's worker now and then. It reconnects
         // within a second or two, so give it that before giving up.
@@ -103,7 +123,10 @@ impl Browser {
         }
     }
 
-    pub async fn ask<T: DeserializeOwned>(&self, request: Value) -> Result<T> {
+    pub async fn ask<T: DeserializeOwned>(&self, mut request: Value) -> Result<T> {
+        if let Some(epoch) = self.epoch {
+            request["epoch"] = json!(epoch);
+        }
         self.link().await?.call(request, CALL_TIMEOUT).await
     }
 

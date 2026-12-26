@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pageboy: remote control</title>
+<link rel="stylesheet" href="control.css">
+</head>
+<body>
+<main>
+  <h1 id="heading" role="status" aria-live="polite">…</h1>
+  <p id="about"></p>
+  <dl id="who" hidden>
+    <dt>Server</dt><dd id="host"></dd>
+    <dt>Code</dt><dd id="code"></dd>
+    <dt>Folder, as the server says</dt><dd id="label"></dd>
+  </dl>
+  <section id="list" hidden>
+    <h2 id="list-title"></h2>
+    <ul id="tabs"></ul>
+    <button id="add" type="button">Add the tab I'm looking at</button>
+  </section>
+  <p id="error" role="alert"></p>
+  <div id="buttons">
+    <button id="main" type="button"></button>
+    <button id="disconnect" type="button">Disconnect</button>
+  </div>
+</main>
+<script src="control.js"></script>
+</body>
+</html>

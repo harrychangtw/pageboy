@@ -158,6 +158,12 @@ driven. **Cancel** on that bar also takes the tab back.
 The eleven descriptions come to under 6 KB, about 1,500 tokens. They say only what is needed to choose a tool and its
 arguments. Printed by `cargo test sizes -- --nocapture`. The details of each tool are in [docs/tools.md](docs/tools.md).
 
+### When the agent runs on a server
+
+`pageboy connect` lets an agent on a server use the Chrome on your own computer, over an SSH connection that your
+computer makes. You allow each session, can take over at any moment to sign in by hand, and hand control back when you
+are done. See [docs/remote.md](docs/remote.md).
+
 ## Things to know
 
 - **It acts as you.** In a shared tab the agent can do whatever you could, and Pageboy doesn't ask before it buys, sends or

@@ -262,15 +262,24 @@ pub struct Tools {
 
 impl Tools {
     pub fn new(config: Config) -> Result<Tools> {
+        Tools::with(config, Browser::new(), Session::default())
+    }
+
+    pub fn with(config: Config, browser: Arc<Browser>, session: Session) -> Result<Tools> {
         let client = |m: &Option<crate::config::Model>| m.as_ref().map(Client::new).transpose();
         Ok(Tools {
-            browser: Browser::new(),
+            browser,
             reader: client(&config.reader).context("[reader]")?,
             vision: client(&config.vision).context("[vision]")?,
             current: None,
-            session: Session::default(),
+            session,
             config,
         })
+    }
+
+    /// The last menu number given out.
+    pub fn last_number(&self) -> u32 {
+        self.session.last_number()
     }
 
     pub async fn call(&mut self, name: &str, args: Value) -> Output {
@@ -1510,6 +1519,36 @@ pub(crate) fn menu_body(choice: &menu::Choice, picks: impl Iterator<Item = Strin
         out.push_str(&format!("\n(picked by simple rules, as {why})"));
     }
     out
+}
+
+/// What an agent on another computer may use. `download` and `upload` are left out as they name files on the wrong
+/// computer, and `js` as a script it leaves in a page would go on reading while the user types there.
+pub const REMOTE: [&str; 8] = ["open", "menu", "act", "read", "look", "motion", "tabs", "search"];
+
+/// The tool list for an agent on another computer.
+pub fn remote_list() -> Value {
+    let mut tools: Vec<Value> = list().as_array().cloned().unwrap_or_default();
+    tools.retain(|t| REMOTE.iter().any(|name| t["name"] == *name));
+    let meta = json!({ "anthropic/alwaysLoad": true });
+    tools.push(json!({
+        "name": "request_handoff",
+        "description": "Ask the user to take over the browser on their computer, for a sign-in, passkey, code or robot check. You see and do nothing until they hand control back.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "reason": { "type": "string", "enum": ["login", "two_factor", "passkey", "captcha", "payment", "other"] },
+            },
+        },
+        "_meta": meta,
+    }));
+    tools.push(json!({
+        "name": "handoff_status",
+        "description": "Who is in control of the browser. Says nothing about its pages.",
+        "inputSchema": { "type": "object", "properties": {} },
+        "annotations": { "readOnlyHint": true },
+        "_meta": meta,
+    }));
+    json!(tools)
 }
 
 /// The tool list as the agent's harness sees it. Kept short on purpose: it is

@@ -13,7 +13,10 @@ limited to 15 minutes. Its summary gives the size of the `tools/list` reply.
 
 | File | Holds |
 | --- | --- |
-| `extension/background.js` | The relay, and the list of shared tabs |
+| `extension/background.js` | The relay, the list of shared tabs, and who is in control in Remote Mode |
+| `extension/control.*` | The control page of Remote Mode |
+| `src/remote.rs` | `pageboy connect`: Remote Mode on the computer with the browser |
+| `src/proxy.rs` | Remote Mode on the server: the agent's MCP proxy, and the socket it finds the browser at |
 | `src/host.rs`, `src/link.rs` | The two ends of the connection |
 | `src/browser.rs` | Tabs, frames, dialogs, waiting for a page to settle |
 | `src/snapshot.rs` | Page to text and usable things |

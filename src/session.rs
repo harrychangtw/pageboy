@@ -48,6 +48,15 @@ pub struct Session {
 }
 
 impl Session {
+    /// Starts with nothing seen, numbering on from another session, so that its numbers mean nothing here.
+    pub fn after(last_number: u32) -> Session {
+        Session { last_number, ..Session::default() }
+    }
+
+    pub fn last_number(&self) -> u32 {
+        self.last_number
+    }
+
     pub fn forget(&mut self, tab: i64) {
         self.seen.remove(&tab);
     }
