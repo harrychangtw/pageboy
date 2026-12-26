@@ -76,17 +76,36 @@ driven. **Cancel** on that bar also takes the tab back.
 
 | Tool | What it does |
 | --- | --- |
-| `open` | Opens an address, and returns a menu for the goal |
+| `open` | Opens an address in a new tab, and returns a menu for the goal. `back`, `forward` and `reload` stay in the tab |
 | `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal or `look_for` |
 | `act` | Click, type, select, press, hover, scroll, answer dialogs, on a menu number or a locator. Several steps in one call, so a form takes one |
 | `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in 12,000-character pieces |
 | `look` | A screenshot, only when asked for: the window, the whole page, or one menu entry or locator close up. Never more than 1,400 px on a side |
 | `motion` | Does a step and reports in words what moved |
-| `tabs` | Lists, switches and closes shared tabs |
+| `tabs` | Lists the shared tabs, and switches to or closes one |
 | `js` | Runs JavaScript in the page and returns its value as text |
 | `download` | Saves a file the page fetches with its login, in `~/Downloads/Carte/` |
 
-The nine descriptions come to about 4.9 KB, roughly 1,200 tokens. Printed by `cargo test sizes -- --nocapture`.
+The nine descriptions come to about 5.5 KB, roughly 1,400 tokens. Printed by `cargo test sizes -- --nocapture`.
+
+### Working in several tabs
+
+Each shared tab has an id, shown by `tabs`:
+
+```
+agent → tabs
+      ← 1740123 (current) "Inbox" https://mail.example/
+        1740189 "Order 42" https://shop.example/orders/42
+```
+
+- `open`, `menu`, `act`, `read`, `look`, `motion` and `tabs` take a `tab` id, as text or a number. The call works in
+  that tab, which is then the current one: a call that leaves `tab` out uses the current tab, so one call with `tab` is
+  enough to move over, as `switch_to` is.
+- A tab that isn't shared is refused, and the answer lists the ids that are. With several tabs shared, none current and
+  no `tab`, the answer says the same, so the next call can name one.
+- `open` loads into a new tab whenever a tab is already shared, so it never writes over a page you had open. To load
+  into a tab that is there, give `new_tab: false`, with `tab` to say which one. With no tab shared, it uses the one it
+  opens, as before.
 
 ### Checking motion without eyes
 
