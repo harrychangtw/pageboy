@@ -352,7 +352,12 @@ impl Tools {
             }
             None => page.text(),
         };
-        let mut out = format!("{} ({})\n\n{}", page.title, page.url, piece(&whole, args.from, most(args.max_chars)?)?);
+        // A JSON page has no title of its own, so a node's heading names the address only.
+        let heading = match &args.path {
+            Some(_) => format!("({})\n\n", page.url),
+            None => format!("{} ({})\n\n", page.title, page.url),
+        };
+        let mut out = format!("{heading}{}", piece(&whole, args.from, most(args.max_chars)?)?);
         if args.question.is_some() {
             out.insert_str(0, "No reader model is set up, so here is the text itself.\n");
         }

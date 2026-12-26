@@ -519,7 +519,7 @@ fn json_and_long_reads() {
     assert_has!(next, "\"total\": 400", "\"next\": null");
     assert!(!next.contains("read on with"), "{next}");
     let small = agent.call("read", json!({ "path": "/total" }));
-    assert_has!(small, "\n\n400");
+    assert!(small.contains(&format!("({})\n\n400", world.url("data.json"))), "{small}");
     assert_has!(agent.fails("read", json!({ "path": "/files/400" })), "\"400\" is not in", "array of 400");
     assert_has!(agent.fails("read", json!({ "path": "/nada" })), "has 4 keys: files, total, next, note");
     // What the page holds comes back as the server sent it, spaces and all.
