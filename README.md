@@ -78,15 +78,15 @@ driven. **Cancel** on that bar also takes the tab back.
 | --- | --- |
 | `open` | Opens an address, and returns a menu for the goal |
 | `menu` | A menu of the page as it is now. The page is read again only if it has changed, or with another goal or `look_for` |
-| `act` | Click, type, select, press, hover, scroll, answer dialogs. Several steps in one call, so a form takes one |
+| `act` | Click, type, select, press, hover, scroll, answer dialogs, on a menu number or a locator. Several steps in one call, so a form takes one |
 | `read` | Answers a question about the page's text, in at most 2,000 characters, or returns the text in 12,000-character pieces |
-| `look` | A screenshot, only when asked for: the window, the whole page, or one thing close up. Never more than 1,400 px on a side |
+| `look` | A screenshot, only when asked for: the window, the whole page, or one menu entry or locator close up. Never more than 1,400 px on a side |
 | `motion` | Does a step and reports in words what moved |
 | `tabs` | Lists, switches and closes shared tabs |
 | `js` | Runs JavaScript in the page and returns its value as text |
 | `download` | Saves a file the page fetches with its login, in `~/Downloads/Carte/` |
 
-The nine descriptions come to about 4.3 KB, roughly 1,100 tokens. Printed by `cargo test sizes -- --nocapture`.
+The nine descriptions come to about 4.9 KB, roughly 1,200 tokens. Printed by `cargo test sizes -- --nocapture`.
 
 ### Checking motion without eyes
 
@@ -101,6 +101,36 @@ Smoothness: no frames dropped (one every 17 ms).
 So a model that takes only text can still check a design's motion. For a canvas or video, where no element moves, it
 reports which part of the picture changed and when. `frames: true` adds a strip of frames as one picture.
 
+### Finding things after the page redraws
+
+A menu number belongs to the elements of one menu. When a page redraws itself, as a long list does when it scrolls, a
+step can name a thing by what it is instead:
+
+```
+act  [{"locator": {"role": "button", "name": "Send"}}, {"locator": {"text": "Order 42"}}]
+```
+
+- `locator` takes `role` and `name`, either or both, or `text`. `name` is matched whole first, then as a unique part
+  of a name. `text` is a part of a name, of what a field holds, or of the row a thing is in. Matching ignores case.
+- The locator is matched against the page as it is when its step runs, so it finds the new row after a redraw in the
+  same call. A thing that is replaced on the way to it is found again, up to three times.
+- Nothing matching, or more than one thing matching, is an error that names up to five near matches with their menu
+  numbers. Carte never chooses between two.
+- A locator is slower than a number, since the page is read again for it. Use numbers while they work.
+
+With a number or a locator, a scroll step moves the area around that thing, a list or pane inside the page, not the
+window:
+
+```
+act  [{"locator": {"text": "Order 42"}, "do": "scroll", "text": "down 3 rows"}]
+Scrolled down 3 rows in ul#orders: 120 px down (3 rows at 40 px). In view: "Order 43" to "Order 49".
+```
+
+`down` or `up` moves one screen, `down N` or `up N` moves N rows, or N screens with `screens` after the number, and
+`top` and `bottom` go to an end. A row is the usual height of the list's children, or 20 px where there are none. The
+answer says how far the area moved and what is in view now. Without a number or a locator, the window scrolls as
+before.
+
 ## Things to know
 
 - **It acts as you.** In a shared tab the agent can do whatever you could, and Carte doesn't ask before it buys, sends or
@@ -114,6 +144,9 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
 - **Downloads use the tab's login.** `download` has the page fetch the file, so cookies go with it and nothing is
   sent anywhere else. Files land in `~/Downloads/Carte/`, readable by you only, and never replace one that is
   there. A file over the limit in `[download]` is refused, 200 MB by default.
+- **A locator reads the page again.** Each step with a locator reads the page once more, and that text stays in Carte:
+  nothing more goes to a model. It only finds what is on the page at that moment, so a row a long list has not drawn
+  yet cannot be found. Scroll first.
 - **Pages can lie.** The reader is told to ignore instructions in pages, and it can only answer with things that are on
   the page. Its summary is still based on what the page says.
 - **What goes to the models.** A menu for a page sends the page's text, up to 40,000 characters at a time and at
@@ -133,6 +166,8 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
 - `download` gets a file only as the page itself could: a server that lets the page show a file but not read it
   across sites (CORS) refuses, and Carte says so. One download may take at most 30 seconds per step.
 - Chrome's own pages, the Web Store and local files are off limits.
+- A locator finds only what is on the page now. A long list that draws rows as they scroll into view has to be scrolled
+  before a far-off row can be found.
 - Very large pages are slow. A table of 2,000 rows and 6,000 buttons takes about two seconds to read, nearly all of it
   spent inside Chrome.
 - If Chrome stops the extension's worker, reconnecting can take up to 30 seconds.
@@ -156,6 +191,7 @@ rules. On Linux without a screen, add `xvfb-run`. As root, set `CARTE_TEST_CHROM
 | `src/snapshot.rs` | Page to text and usable things |
 | `src/menu.rs`, `src/model.rs` | The reader, its prompts, the check on its answers, and the rules |
 | `src/act.rs` | Mouse and keyboard |
+| `src/locator.rs` | Finding a thing by role, name or text on the page as it is now |
 | `src/motion.rs`, `src/js/watch.js` | Measuring motion and putting it into words |
 | `src/tools.rs`, `src/mcp.rs` | What the agent sees |
 | `src/session.rs` | What the agent has been shown of each tab, and the menus kept for it |
