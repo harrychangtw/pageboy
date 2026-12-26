@@ -1049,7 +1049,8 @@ pub fn list() -> Value {
 }
 
 fn descriptions() -> Value {
-    let goal = "What you are trying to get done, in a sentence. It decides what goes on the menu.";
+    let goal = "What you want to get done, in a sentence. It decides the menu.";
+    let changed = "Only if it changed.";
     let step = json!({
         "type": "object",
         "properties": {
@@ -1061,14 +1062,14 @@ fn descriptions() -> Value {
             },
             "text": {
                 "type": "string",
-                "description": "type: the new content. select: the option. press: a key, like Enter or Control+A. scroll: down, up, top or bottom. dialog: accept or dismiss. wait: milliseconds.",
+                "description": "type: the text. select: the option. press: a key (Enter, Control+A). scroll: down, up, top or bottom. dialog: accept or dismiss. wait: milliseconds.",
             },
         },
     });
     json!([
         {
             "name": "open",
-            "description": "Open an address in the browser. Returns a short menu of what matters for your goal, not the whole page. url can also be back, forward or reload.",
+            "description": "Open an address, or back, forward or reload, and get a short menu for your goal.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1081,11 +1082,11 @@ fn descriptions() -> Value {
         },
         {
             "name": "menu",
-            "description": "Get a menu for the page as it is now. If an earlier menu left out something you need, say what in look_for and the page is read again for that.",
+            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for and the page is read again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "goal": { "type": "string", "description": "Only if it changed." },
+                    "goal": { "type": "string", "description": changed },
                     "look_for": { "type": "string" },
                 },
             },
@@ -1093,19 +1094,19 @@ fn descriptions() -> Value {
         },
         {
             "name": "act",
-            "description": "Use things on the menu, by number. Takes several steps at once, so fill in a whole form in one call: [{\"pick\":3,\"text\":\"Ada\"},{\"pick\":4,\"text\":\"ada@example.com\"},{\"pick\":7}]. Says what changed, with a new menu if a lot did.",
+            "description": "Use menu items by number. Several steps in one call, so a form takes one: [{\"pick\":3,\"text\":\"Ada\"},{\"pick\":7}]. Says what changed, with a new menu if much did.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "steps": { "type": "array", "items": step },
-                    "goal": { "type": "string", "description": "Only if it changed." },
+                    "goal": { "type": "string", "description": changed },
                 },
                 "required": ["steps"],
             },
         },
         {
             "name": "read",
-            "description": "Ask a question about the text on the page and get just the answer. Without a question, returns the text itself.",
+            "description": "Answer a question about the page's text. Without a question, return the text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1117,7 +1118,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "look",
-            "description": "Take a screenshot, for when appearance matters, such as checking a design. With a question, a vision model answers it if one is set up.",
+            "description": "A screenshot, for when appearance matters. With a question, a vision model answers it, if one is set up.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1130,14 +1131,14 @@ fn descriptions() -> Value {
         },
         {
             "name": "motion",
-            "description": "Check an animation without seeing it. Does one step, measures every element while the page moves, and reports in words what moved, how far, how long, the easing, and dropped frames.",
+            "description": "Check an animation without seeing it: do a step and get a report of what moved, how far, how long, the easing and dropped frames.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "step": step,
-                    "ms": { "type": "integer", "description": "How long to watch after the step. Default 1200." },
+                    "ms": { "type": "integer", "description": "Watch time in ms. Default 1200." },
                     "frames": { "type": "boolean", "description": "Also return a strip of frames as a picture." },
-                    "question": { "type": "string", "description": "Something to ask about the frames." },
+                    "question": { "type": "string", "description": "To ask about the frames." },
                 },
             },
         },
