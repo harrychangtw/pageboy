@@ -263,10 +263,10 @@ results. Claude in Chrome's answers include the timing scripts that were run bes
 | 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 | 17,665, cut |
 
 Claude in Chrome was called one step at a time, and its column counts each answer in full: the page text, the lines
-that say what was done, and the list of open tabs. Its figures are lower bounds, and three things differ from the other
-columns:
+that say what was done, and the list of open tabs. On the table it counts the read and the act only. Three things
+differ from the other columns:
 
-- Its tool definitions are not counted, because they were not saved.
+- Its tool definitions are not counted, because they were not saved, so each figure is a lower bound.
 - "Cut" means its read of the table stopped at 50,000 of 262,385 characters, at about row 390 of 2,000. It did not
   read the whole table the other three did, and there was no second read of the table.
 - Its second read of the links page is not smaller: the filter hides links instead of removing them, and the read
@@ -316,7 +316,8 @@ Claude in Chrome was timed once per step, by the page itself. Opening the page, 
 
 How to read this:
 
-- **Pageboy uses the fewest tokens but is not the fastest per call.** Its `act` takes about 300 ms even for one typed
+- **Pageboy is the lightest of the three scripted tools, but not the fastest on every call.** Its `act` takes about
+  300 ms even for one typed
   word, and 2.4 s on the table. Opening the table takes 1.3 s. Its whole flow takes about 0.6 s on each small page:
   close to the scripted tools on the form (0.6 s and 0.7 s) and slower on the links page (0.1 s and 0.4 s). On the
   table it takes 3.9 s, against 0.8 s and 1.0 s.
