@@ -219,7 +219,6 @@ The browser runs with no window, so the tests can run while someone is using the
 `PAGEBOY_TEST_CHROME_ARGS=--headed` to watch them in a window. Other flags are passed on to the browser, as
 `--no-sandbox` when running as root; `xvfb-run` is for Linux without a screen.
 
-
 How the icon is drawn and rendered, what CI runs, and which file holds what, is in
 [docs/developing.md](docs/developing.md).
 
