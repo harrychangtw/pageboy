@@ -7,7 +7,14 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::collections::HashSet;
+use serde_json::json;
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 /// What the reader decided, checked against the page.
 #[derive(Debug, Default, PartialEq)]
@@ -125,7 +132,7 @@ pub async fn answer(reader: &Client, settings: &config::Menu, page: &Page, quest
             "Page{part_note}: {}\nAddress: {}\n\n<page>\n{part}\n</page>\n\nQuestion: {question}",
             page.title, page.url
         );
-        async move { reader.ask(ANSWERER, &user, &[]).await }
+        async move { asked(reader, &user).await }
     });
     let answers = join_all(asks).await.into_iter().collect::<Result<Vec<_>>>()?;
     if total == 1 {
@@ -136,7 +143,21 @@ pub async fn answer(reader: &Client, settings: &config::Menu, page: &Page, quest
          Combine their answers into one.\n\n{}\n\nQuestion: {question}",
         answers.join("\n\n---\n\n")
     );
-    reader.ask(ANSWERER, &user, &[]).await
+    asked(reader, &user).await
+}
+
+/// Asks once more when the answer came back empty or not as JSON, which happen
+/// without a cause a second ask cannot fix. Any other failure is returned at
+/// once. A failure after the second ask says that the reader was asked twice.
+pub(crate) async fn asked(reader: &Client, user: &str) -> Result<String> {
+    let first = match reader.ask(ANSWERER, user, &[]).await {
+        Err(e) if e.is::<crate::model::Unusable>() => e,
+        other => return other,
+    };
+    reader
+        .ask(ANSWERER, user, &[])
+        .await
+        .with_context(|| format!("asked twice, the first answer being unusable: {first:#}"))
 }
 
 /// Runs futures side by side and keeps their order.
@@ -368,6 +389,10 @@ pub fn entry(number: u32, item: &Item, note: &str, duplicate: bool) -> String {
 mod tests {
     use super::*;
     use crate::snapshot::NodeKey;
+    use std::{
+        collections::VecDeque,
+        io::{BufRead, Read, Write},
+    };
 
     fn item(role: &str, name: &str) -> Item {
         Item {
@@ -386,6 +411,77 @@ mod tests {
 
     fn page(items: Vec<Item>) -> Page {
         Page { items, ..Default::default() }
+    }
+
+    /// A reader stand-in that answers each request with the next reply, and
+    /// counts what it was asked.
+    fn stand_in_reader(replies: Vec<(&'static str, String)>) -> (Client, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let replies = std::sync::Mutex::new(replies.into_iter().collect::<VecDeque<_>>());
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                // Read as much of the request as it says it has, so the client is not cut off early.
+                let mut reader = std::io::BufReader::new(stream.try_clone().expect("a copy of the stream"));
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let (status, body) = replies.lock().unwrap().pop_front().expect("a reply for each ask");
+                let reply =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                count.fetch_add(1, Ordering::Relaxed);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let model = toml::from_str::<config::Model>(&format!(
+            "base_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"stand-in\""
+        ))
+        .unwrap();
+        (Client::new(&model).unwrap(), asked)
+    }
+
+    fn reply(text: &str) -> (&'static str, String) {
+        ("200 OK", json!({ "choices": [{ "message": { "content": text } }] }).to_string())
+    }
+
+    #[tokio::test]
+    async fn an_unusable_answer_is_asked_for_once_more() {
+        // An empty answer, or one that is not JSON, each gets one more ask.
+        for bad in [reply(""), ("200 OK", "<html>busy</html>".into())] {
+            let (reader, asks) = stand_in_reader(vec![bad, reply("Three mugs.")]);
+            assert_eq!(asked(&reader, "page").await.unwrap(), "Three mugs.");
+            assert_eq!(asks.load(Ordering::Relaxed), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn two_bad_answers_in_a_row_end_in_an_error_that_says_so() {
+        let (reader, asks) = stand_in_reader(vec![reply("   "), reply("")]);
+        let error = asked(&reader, "page").await.unwrap_err();
+        assert_eq!(asks.load(Ordering::Relaxed), 2, "no third ask");
+        let said = format!("{error:#}");
+        for part in ["asked twice", "sent an empty answer"] {
+            assert!(said.contains(part), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_not_asked_for_again() {
+        let (reader, asks) = stand_in_reader(vec![("503 Service Unavailable", "busy".into())]);
+        let error = asked(&reader, "page").await.unwrap_err();
+        assert_eq!(asks.load(Ordering::Relaxed), 1);
+        assert!(format!("{error:#}").contains("503"), "{error:#}");
     }
 
     #[test]

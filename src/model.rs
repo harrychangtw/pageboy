@@ -1,7 +1,7 @@
 //! Talks to a model server, in either of the two common formats.
 
 use crate::config::{Api, Model};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 
@@ -73,7 +73,8 @@ impl Client {
         if !status.is_success() {
             bail!("{url} answered {status}: {}", crate::snapshot::cut(&text, 200));
         }
-        let reply: Value = serde_json::from_str(&text).with_context(|| format!("{url} did not answer in JSON"))?;
+        let reply: Value =
+            serde_json::from_str(&text).map_err(|e| unusable(format!("{url} did not answer in JSON: {e}")))?;
         let answer = match self.model.api {
             Api::OpenAi => reply["choices"][0]["message"]["content"].as_str().map(str::to_owned),
             Api::Anthropic => reply["content"]
@@ -82,10 +83,30 @@ impl Client {
         };
         let answer = answer.map(|a| without_thinking(&a).trim().to_owned()).unwrap_or_default();
         if answer.is_empty() {
-            bail!("{} sent an empty answer. If it thinks first, raise max_tokens or turn thinking off.", url);
+            return Err(unusable(format!(
+                "{url} sent an empty answer. If it thinks first, raise max_tokens or turn thinking off."
+            )));
         }
         Ok(answer)
     }
+}
+
+/// An answer that came back unusable: empty, or not JSON. A server on a self-hosted
+/// model does this now and then, so one more ask may well succeed, where a
+/// connection or status error would only repeat.
+#[derive(Debug)]
+pub struct Unusable(anyhow::Error);
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for Unusable {}
+
+fn unusable(reason: String) -> anyhow::Error {
+    Unusable(anyhow::anyhow!(reason)).into()
 }
 
 /// Some servers leave the model's thinking in the answer.
