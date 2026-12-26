@@ -195,6 +195,24 @@ fn done() -> Page {
     page
 }
 
+/// The lines of a page as they would be written with none left out.
+fn every_line(page: &Page) -> usize {
+    page.lines
+        .iter()
+        .map(|line| {
+            let pieces: Vec<String> = line
+                .pieces
+                .iter()
+                .map(|p| match p {
+                    Piece::Text(t) => crate::snapshot::cut(t, 400),
+                    Piece::Item(i) => format!("[{i}] {}", page.items[*i].describe()),
+                })
+                .collect();
+            pieces.join(" ").chars().count() + 1
+        })
+        .sum()
+}
+
 /// A 2,000-row table: each row is its text and a button, and a footer of 3
 /// lines that a layout with many empty cells would repeat.
 pub(crate) fn table(repeats: usize) -> Page {
@@ -312,6 +330,13 @@ async fn flows() {
     let long_text: String = table(1).text().chars().take(12_000).collect();
     rows.push(noted(&count, "read without a question, 2,000-row table", &long_text));
 
+    for (name, page) in [("2,000-row table", table(0)), ("2,000-row table with repeated lines", table(2))] {
+        let outline: usize = page.outline().iter().map(|l| l.chars().count() + 1).sum();
+        println!(
+            "| {name}, page as the reader sees it | | | | {outline} characters, against {} with every line |",
+            every_line(&page)
+        );
+    }
     println!("| Flow | Reader calls | Bytes sent to the reader | Bytes back from the reader | Bytes the agent sees |");
     println!("| --- | ---: | ---: | ---: | ---: |");
     for row in &rows {

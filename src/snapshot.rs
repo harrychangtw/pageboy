@@ -852,25 +852,31 @@ impl Page {
     }
 
     /// The page as the reader model sees it: text in reading order, with
-    /// everything usable marked by its number in `items`. A line that is blank,
-    /// or the same as the one before it, is left out; how many were is said.
+    /// everything usable marked by its number in `items`. Blank lines are left
+    /// out, and lines that follow one another with the same words are given
+    /// once, with how many times they come.
     pub fn outline(&self) -> Vec<String> {
         let mut out = vec![];
         let mut below = false;
-        let mut last: Option<String> = None;
-        let mut repeats = 0;
-        let count = |out: &mut Vec<String>, repeats: &mut usize| {
-            if *repeats > 0 {
-                out.push(format!("({repeats} more lines like the one before)"));
-                *repeats = 0;
+        // The last line kept, and how many in a row it stands for. It is written
+        // once the next line is known not to be another copy of it.
+        let mut kept: Option<(String, usize)> = None;
+        let write = |out: &mut Vec<String>, kept: &mut Option<(String, usize)>| {
+            if let Some((text, times)) = kept.take() {
+                out.push(if times > 1 { format!("{text} (x{times})") } else { text });
             }
         };
         for line in &self.lines {
-            let same_place = below == !line.in_view;
-            if !below && !line.in_view && !out.is_empty() && self.scrolls {
-                out.push("--- not in the window right now ---".to_owned());
+            let marker = if !below && !line.in_view && !out.is_empty() && self.scrolls {
+                Some("--- not in the window right now ---")
             } else if below && line.in_view {
-                out.push("--- in the window ---".to_owned());
+                Some("--- in the window ---")
+            } else {
+                None
+            };
+            if let Some(marker) = marker {
+                write(&mut out, &mut kept);
+                out.push(marker.to_owned());
             }
             below = !line.in_view;
             let mut text = if line.heading { "# ".to_owned() } else { String::new() };
@@ -886,15 +892,14 @@ impl Page {
             if text.trim().is_empty() {
                 continue;
             }
-            if same_place && last.as_ref().is_some_and(|l| l == &text) {
-                repeats += 1;
+            if let Some((_, times)) = kept.as_mut().filter(|(kept, _)| *kept == text) {
+                *times += 1;
                 continue;
             }
-            count(&mut out, &mut repeats);
-            out.push(text.clone());
-            last = Some(text);
+            write(&mut out, &mut kept);
+            kept = Some((text, 1));
         }
-        count(&mut out, &mut repeats);
+        write(&mut out, &mut kept);
         out
     }
 }

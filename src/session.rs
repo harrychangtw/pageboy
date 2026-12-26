@@ -338,8 +338,8 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(page.outline(), ["Sizes", "(2 more lines like the one before)", "Colours", "Red"]);
-        assert_eq!(page.fingerprint(), "T\n\nSizes\n(2 more lines like the one before)\nColours\nRed\n");
+        assert_eq!(page.outline(), ["Sizes (x3)", "Colours", "Red"]);
+        assert_eq!(page.fingerprint(), "T\n\nSizes (x3)\nColours\nRed\n");
         let again = page.outline();
         let mut other = page.clone();
         other.title = "Other".into();
