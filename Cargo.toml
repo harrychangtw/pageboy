@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A browser harness that hands an agent a short menu instead of a whole page"
+license = "MIT"
+repository = "https://github.com/harrychangtw/carte"
 publish = false
 
 [dependencies]

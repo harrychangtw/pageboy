@@ -108,6 +108,10 @@ reports which part of the picture changed and when. `frames: true` adds a strip 
   the page. Its summary is still based on what the page says.
 - **Tool search.** Claude Code normally holds MCP tools back until its model searches for them. Self-hosted servers may
   not know that format, so Carte asks to have its tools loaded from the start.
+- **What Chrome lets Carte see.** The extension asks for `debugger`, `nativeMessaging`, `tabs`, `tabGroups`, `storage`
+  and `alarms`. The debugger is attached only to tabs shared with the agent (or opened by it), to read the page and send
+  mouse and keyboard input; every other tab is refused. Shared tabs sit in a tab group called "Carte", and the toolbar
+  button, the Cancel bar or closing the tab takes them back.
 
 ## Limits of this version
 
@@ -145,3 +149,7 @@ Everything here was written for this project. These were read about first:
 [Open Claude in Chrome](https://github.com/noemica-io/open-claude-in-chrome), for having Chrome start the native program
 so that several agents can share one browser, and [chromewright](https://github.com/bnomei/chromewright), for tying
 what an agent may point at to the page it was shown.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
