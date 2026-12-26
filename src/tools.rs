@@ -88,6 +88,12 @@ pub struct Read {
     question: Option<String>,
     #[serde(default)]
     from: usize,
+    /// A JSON Pointer to one node of a page whose text is JSON; empty is the whole document.
+    #[serde(default)]
+    path: Option<String>,
+    /// The most characters to return at once, between 1,000 and 50,000.
+    #[serde(default, deserialize_with = "number")]
+    max_chars: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -310,7 +316,9 @@ impl Tools {
     }
 
     async fn read(&mut self, args: Read) -> Output {
-        const PIECE: usize = 12_000;
+        if args.question.is_some() && args.path.is_some() {
+            bail!("Give a question or a path, not both.");
+        }
         let tab = self.usable_tab().await?;
         let page = self.page(tab).await?;
         if let (Some(question), Some(reader)) = (&args.question, &self.reader) {
@@ -319,19 +327,13 @@ impl Tools {
                 Err(e) => bail!("The reader model failed: {e:#}. Leave out the question to get the page's text."),
             };
         }
-        let whole = page.text();
-        let total = whole.chars().count();
-        if args.from >= total && total > 0 {
-            bail!("The page's text is only {total} characters long.");
-        }
-        let piece: String = whole.chars().skip(args.from).take(PIECE).collect();
-        let end = args.from + piece.chars().count();
-        let mut out = format!("{} ({})\n\n{piece}", page.title, page.url);
+        let whole = match &args.path {
+            Some(path) => crate::pointer::node(&page.text(), path).with_context(|| format!("path {path}"))?,
+            None => page.text(),
+        };
+        let mut out = format!("{} ({})\n\n{}", page.title, page.url, piece(&whole, args.from, most(args.max_chars))?);
         if args.question.is_some() {
             out.insert_str(0, "No reader model is set up, so here is the text itself.\n");
-        }
-        if end < total {
-            out.push_str(&format!("\n(characters {} to {end} of {total}; read on with from: {end})", args.from));
         }
         text(out)
     }
@@ -1104,6 +1106,32 @@ struct Part {
     data: String,
 }
 
+/// How many characters one `read` returns when `max_chars` is not given.
+const PIECE: usize = 12_000;
+
+/// The most one `read` returns when asked for more than this.
+const MOST: usize = 50_000;
+
+/// One piece of `whole`, from `from`: at most `most` characters, and when more
+/// remains, where to read on.
+fn piece(whole: &str, from: usize, most: usize) -> Result<String> {
+    let total = whole.chars().count();
+    if from >= total && total > 0 {
+        bail!("The text is only {total} characters long.");
+    }
+    let taken: String = whole.chars().skip(from).take(most).collect();
+    let end = from + taken.chars().count();
+    if end < total {
+        return Ok(format!("{taken}\n(characters {from} to {end} of {total}; read on with from: {end})"));
+    }
+    Ok(taken)
+}
+
+/// The size of one piece asked for, kept between 1,000 and `MOST`.
+fn most(max_chars: Option<u32>) -> usize {
+    max_chars.map_or(PIECE, |n| (n as usize).clamp(1_000, MOST))
+}
+
 fn text(out: String) -> Output {
     Ok(vec![Content::Text(out.trim().replace("\n\n(", "\n("))])
 }
@@ -1337,6 +1365,8 @@ fn descriptions() -> Value {
                 "properties": {
                     "question": { "type": "string" },
                     "from": { "type": "integer", "description": "Without a question: the character to start at." },
+                    "path": { "type": "string", "description": "On a JSON page: one node by JSON Pointer, as /files/0/name. Empty: the whole document." },
+                    "max_chars": { "type": "integer", "description": "Most to return at once, 1,000 to 50,000 (12,000 by default). Larger saves rounds but costs tokens." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1405,7 +1435,7 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fetched, Reply, rules_reason, sent_on, shortened};
+    use super::{Fetched, Reply, most, piece, rules_reason, sent_on, shortened};
     use reqwest::Url;
     use serde_json::Value;
     use serde_json::json;
@@ -1481,6 +1511,28 @@ mod tests {
             why,
             "The page at https://x.test/page could not fetch https://x.test/files/1: Failed to fetch. Either the server does not let this page read it (CORS), or the address is wrong."
         );
+    }
+
+    #[test]
+    fn text_is_read_in_pieces_that_say_where_to_go_on() {
+        let whole: String = "字".chars().cycle().take(60_000).collect();
+        assert_eq!(piece("", 0, 12_000).unwrap(), "");
+        let first = piece(&whole, 0, 12_000).unwrap();
+        assert_eq!(
+            first.chars().count(),
+            12_000 + "\n(characters 0 to 12000 of 60000; read on with from: 12000)".chars().count()
+        );
+        assert_eq!(piece(&whole, 59_990, 12_000).unwrap().chars().count(), 10);
+        assert!(piece(&whole, 60_000, 12_000).unwrap_err().to_string().contains("only 60000 characters"));
+        assert_eq!(piece("abc", 1, 1).unwrap(), "b\n(characters 1 to 2 of 3; read on with from: 2)");
+    }
+
+    #[test]
+    fn the_size_of_a_piece_is_kept_to_its_bounds() {
+        assert_eq!(most(None), 12_000);
+        assert_eq!(most(Some(30_000)), 30_000);
+        assert_eq!(most(Some(10)), 1_000);
+        assert_eq!(most(Some(500_000)), 50_000);
     }
 
     #[test]

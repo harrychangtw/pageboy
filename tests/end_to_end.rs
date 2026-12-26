@@ -103,6 +103,13 @@ fn answer(mut stream: TcpStream) -> Option<()> {
             json!({ "choices": [{ "message": { "content": text } }] })
         };
         (status, "application/json", reply.to_string().into_bytes())
+    } else if path.ends_with(".json") {
+        // The way a JSON API answers, which Chrome shows in its JSON view.
+        (
+            "200 OK",
+            "application/json",
+            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages/data.json")).ok()?,
+        )
     } else {
         let name = path.trim_start_matches('/').split(['?', '#']).next()?;
         match fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages").join(name)) {
@@ -117,6 +124,8 @@ fn answer(mut stream: TcpStream) -> Option<()> {
     stream.write_all(&out).ok()
 }
 
+static FLAKY: AtomicU32 = AtomicU32::new(0);
+
 /// Picks lines that share a word with the goal, with the slips real models make.
 fn stand_in(request: &Value) -> (&'static str, String) {
     let last = request["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
@@ -129,6 +138,8 @@ fn stand_in(request: &Value) -> (&'static str, String) {
     match request["model"].as_str() {
         Some("prose") => return ("200 OK", "Sure! You should click the big button.".into()),
         Some("down") => return ("503 Service Unavailable", "busy".into()),
+        // Answers every other question with nothing, as a server on a self-hosted model sometimes does.
+        Some("flaky") if FLAKY.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) => return ("200 OK", String::new()),
         _ => {}
     }
     if text.contains("Question:") {
@@ -487,6 +498,39 @@ fn a_reader_that_fails_is_replaced_by_rules() {
         let menu = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "checkout" }));
         assert_has!(menu, "\"Checkout\"", "simple rules", "the reader failed");
     }
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn json_and_long_reads() {
+    let world = World::new("");
+    let mut agent = world.agent();
+    agent.call("open", json!({ "url": world.url("data.json"), "goal": "find a report" }));
+    let name = agent.call("read", json!({ "path": "/files/7/name" }));
+    assert_has!(name, "report-007.csv");
+    let one = agent.call("read", json!({ "path": "/files/12" }));
+    assert_has!(one, "\"size\": 1444", "\"rows\": 132");
+    let all = agent.call("read", json!({ "path": "", "max_chars": 30_000 }));
+    assert_has!(all, "\"files\": [", "read on with from: 30000");
+    let next = agent.call("read", json!({ "path": "", "from": 30_000, "max_chars": 50_000 }));
+    assert_has!(next, "\"total\": 400", "\"next\": null");
+    assert!(!next.contains("read on with"), "{next}");
+    let small = agent.call("read", json!({ "path": "/total" }));
+    assert_has!(small, "\n\n400");
+    assert_has!(agent.fails("read", json!({ "path": "/files/400" })), "\"400\" is not in", "array of 400");
+    assert_has!(agent.fails("read", json!({ "path": "/nada" })), "has 3 keys: files, total, next");
+    assert_has!(agent.fails("read", json!({ "question": "how many?", "path": "" })), "not both");
+    agent.call("open", json!({ "url": world.url("shop.html"), "goal": "order" }));
+    assert_has!(agent.fails("read", json!({ "path": "/files" })), "path /files", "not JSON");
+}
+
+#[test]
+#[ignore = "needs a browser"]
+fn a_question_whose_first_answer_was_empty_is_asked_again() {
+    let world = World::new(&READER.replace("good", "flaky"));
+    let mut agent = world.agent();
+    agent.call("open", json!({ "url": world.url("shop.html"), "goal": "checkout" }));
+    assert_has!(agent.call("read", json!({ "question": "What is the total?" })), "It says: 3 items. Total: $42.00");
 }
 
 #[test]

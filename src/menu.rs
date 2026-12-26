@@ -7,14 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use serde_json::json;
-use std::{
-    collections::HashSet,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::collections::HashSet;
 
 /// What the reader decided, checked against the page.
 #[derive(Debug, Default, PartialEq)]
@@ -389,9 +382,14 @@ pub fn entry(number: u32, item: &Item, note: &str, duplicate: bool) -> String {
 mod tests {
     use super::*;
     use crate::snapshot::NodeKey;
+    use serde_json::json;
     use std::{
         collections::VecDeque,
         io::{BufRead, Read, Write},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     fn item(role: &str, name: &str) -> Item {
