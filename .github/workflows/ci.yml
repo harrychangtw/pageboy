@@ -11,17 +11,26 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   gates:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       CARGO_TERM_COLOR: always
+    # `bash` stops at a failed command even in a pipeline; the default shell does not.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
       - name: Rust, stable
-        run: rustup toolchain install stable --profile minimal --no-self-update
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup component add rustfmt clippy
 
       - name: Format
         run: cargo fmt --check
@@ -38,7 +47,7 @@ jobs:
       # Ordinary Chrome no longer loads an extension from the command line.
       - name: Chrome for Testing
         run: |
-          path="$(npx --yes @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/chrome" | tail -n 1)"
+          path="$(npx --yes @puppeteer/browsers@3.3.3 install chrome@stable --path "$RUNNER_TEMP/chrome" | tail -n 1)"
           test -x "$path"
           echo "CHROME=$path" >> "$GITHUB_ENV"
 
