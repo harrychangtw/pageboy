@@ -207,7 +207,11 @@ impl World {
             // No window unless `CARTE_TEST_CHROME_ARGS=--headed` asks for one, as someone may be using this computer.
             .args(match std::env::var("CARTE_TEST_CHROME_ARGS").as_deref() {
                 Ok("--headed") => vec![],
-                Ok(args) => args.split_whitespace().map(str::to_owned).collect(),
+                // Other flags keep the default, unless they say how the window is shown.
+                Ok(args) if args.split_whitespace().any(|f| f.starts_with("--headless")) => {
+                    args.split_whitespace().map(str::to_owned).collect()
+                }
+                Ok(args) => args.split_whitespace().chain(["--headless=new"]).map(str::to_owned).collect(),
                 Err(_) => vec!["--headless=new".to_owned()],
             })
             .arg("about:blank")

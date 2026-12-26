@@ -34,6 +34,9 @@ pub struct Found {
     links: Vec<Link>,
     /// The sites named by the citation chips in the answer.
     labels: Vec<String>,
+    /// True when the wait ran out while the reply was still growing.
+    #[serde(default)]
+    growing: bool,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +62,7 @@ fn barrier(shown: &str) -> Option<&'static str> {
 pub fn refused(shown: &str, page: &str) -> Option<String> {
     let what = match barrier(shown) {
         Some(what) => what,
+        None if page.starts_with("https://www.google.com/sorry") => "a robot check",
         None if page.starts_with("https://consent.google.com/") => "a consent page",
         None => return None,
     };
@@ -103,8 +107,13 @@ impl Found {
             .join("\n");
         let sources = self.sources();
         let list = if sources.is_empty() { String::new() } else { format!("\n\nSources:\n{}", sources.join("\n")) };
-        // Room for the footer, whose number of characters varies a little.
-        let size = crate::tools::PIECE.saturating_sub(list.chars().count() + 100);
+        let mut late = String::new();
+        if self.growing {
+            late = "\n(The answer was still being written after 15 seconds. Call read on the tab for the rest.)"
+                .to_owned();
+        }
+        // Room for the footers, whose number of characters varies a little.
+        let size = crate::tools::PIECE.saturating_sub(list.chars().count() + late.chars().count() + 100);
         let (text, footer) = match room(&text, size) {
             (text, 0) => (text.to_owned(), String::new()),
             (text, more) => (
@@ -112,7 +121,7 @@ impl Found {
                 format!("\n(Cut: {more} characters are left out. Call read on the tab for the rest.)"),
             ),
         };
-        Ok(format!("{text}{footer}{list}"))
+        Ok(format!("{text}{footer}{late}{list}"))
     }
 
     /// Up to ten sources as `title: address`, each address once.
@@ -255,6 +264,14 @@ mod tests {
         );
         assert!(why("Before you continue to Google Search", page).starts_with("Google showed a consent page,"));
         assert!(why("", "https://consent.google.com/x").starts_with("Google showed a consent page,"));
+        assert!(why("AI Mode", "https://www.google.com/sorry/index?q=x").starts_with("Google showed a robot check,"));
+        // A reply still being written when the wait ran out says so.
+        let mut growing = self::page("Half an answer.", "", serde_json::json!([]));
+        growing.growing = true;
+        assert_eq!(
+            growing.answer("https://www.google.com/search?udm=50&q=x").unwrap(),
+            "Half an answer.\n(The answer was still being written after 15 seconds. Call read on the tab for the rest.)"
+        );
         let empty = why("AI Mode\nAll\nImages\nSign in", page);
         assert!(
             empty.starts_with(

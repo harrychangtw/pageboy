@@ -9,14 +9,17 @@
     const area = [...document.querySelectorAll('[role=main]')].sort((x, y) => y.innerText.length - x.innerText.length)[0];
     return area ? area.innerText.length : 0;
   };
-  let last = -1, still = 0, waited = 0;
+  // Before the reply starts, the page holds only the question and a label, which may stand still while Google
+  // thinks. So the reply counts as done only once it has grown and then held still.
+  let last = -1, still = 0, waited = 0, grown = false;
   while (waited < CARTE_WAIT) {
     await pause(300);
     waited += 300;
     const now = length();
+    grown = grown || (last >= 0 && now > last);
     still = now > 0 && now === last ? still + 300 : 0;
     last = now;
-    if (still >= 2500) break;
+    if (grown && still >= 2500) break;
   }
   const area = [...document.querySelectorAll('[role=main]')].sort((x, y) => y.innerText.length - x.innerText.length)[0];
   if (!area) return { text: "", shown: document.body.innerText.slice(0, 400), links: [] };
@@ -50,7 +53,8 @@
       const text = part.innerText.trim();
       if (text.length - words < 40 || !text.includes("\n")) continue;
       const list = part.parentElement;
-      if (list !== area && [...list.children].every((c) => links(c).length)) return [part, list];
+      // A list has several entries; the answer's own box has one body.
+      if (list !== area && list.children.length > 1 && [...list.children].every((c) => links(c).length)) return [part, list];
     }
     return null;
   };
@@ -89,5 +93,7 @@
     shown: document.body.innerText.slice(0, 400),
     links: sources.filter((s) => s.title),
     labels,
+    // True when the wait ran out while the reply was still growing.
+    growing: waited >= CARTE_WAIT && still < 2500,
   };
 })()
