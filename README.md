@@ -251,15 +251,28 @@ read  {"path": "", "max_chars": 50000}              the whole document
 
 ## How much context it costs
 
-The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP and
-Chrome DevTools MCP on three test pages. Each step was one scripted call, not chosen by a model. The numbers are the
-tokens the main agent then holds: its tool definitions once, then the three results.
+The same three steps (open a page with a goal, act once, read the page again) were run with Pageboy, Playwright MCP,
+Chrome DevTools MCP and Claude in Chrome on three test pages. Each step was one scripted call, not chosen by a model. The
+numbers are the tokens the main agent then holds: its tool definitions once, then the three results.
 
-| Page | Pageboy | Playwright MCP | Chrome DevTools MCP |
-| --- | ---: | ---: | ---: |
-| Form | 1,495 | 5,882 | 9,284 |
-| 150 links with a filter box | 1,606 | 13,748 | 15,782 |
-| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 |
+| Page | Pageboy | Playwright MCP | Chrome DevTools MCP | Claude in Chrome, `read_page` only |
+| --- | ---: | ---: | ---: | ---: |
+| Form | 1,495 | 5,882 | 9,284 | 230 |
+| 150 links with a filter box | 1,606 | 13,748 | 15,782 | 4,456 |
+| 2,000-row table with a filter box | 1,544 | 190,108 | 111,231 | 17,489, cut |
+
+The last column is not the whole of what Claude in Chrome puts in the context:
+
+- It covers only what its `read_page` tool returned. Tool definitions are not counted, and neither are its short
+  answers to actions.
+- It was driven through Claude in Chrome's MCP tools, as a terminal agent calls them. Its side panel agent was not
+  measured.
+- The figures were rebuilt from the page text in the format the tool was seen to use, because its raw answers were not
+  saved.
+- "Cut" means `read_page` stopped at 50,000 of 262,385 characters, at about row 390 of 2,000. It did not read the
+  whole table the other three did.
+- Its second read of the links page is not smaller: the filter hides links instead of removing them, and `read_page`
+  keeps hidden elements.
 
 The tool definitions alone are 1,357 tokens for Pageboy's 9 tools at the time (11 now), 4,720 for Playwright MCP's 25 and 8,444 for Chrome
 DevTools MCP's 38.
@@ -275,8 +288,43 @@ Some things to keep in mind:
 - The counts come from one tokenizer (`o200k_base`), not from Claude's, so they are approximations. No model reasoning is
   counted.
 - Measured on 2026-12-26 with a Pageboy built before `upload` and `search` were added, against
-  Playwright MCP 0.0.88 and Chrome DevTools MCP 1.17.0, and with Pageboy set not to send screenshots. A client that
-  serializes tool definitions or results differently will count a little more or less.
+  Playwright MCP 0.0.88, Chrome DevTools MCP 1.17.0 and the MCP tools of Claude in Chrome (extension 1.0.124), and
+  with Pageboy set not to send screenshots. A client that serializes tool definitions or results differently will
+  count a little more or less.
+
+### How long a call takes
+
+The same three steps were timed in a later run, with Claude in Chrome left out of this table. Each figure is the median of
+5 rounds, in milliseconds, as measured by the program that made the call. "First view" is two calls for Playwright MCP
+and Chrome DevTools MCP (open the page, then read it) and one call for Pageboy.
+
+| Arm | Page | First view | Act | Second view | Whole flow |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pageboy | Form | 265 | 300 | 9 | 575 |
+| Pageboy | 150 links with a filter box | 300 | 296 | 12 | 608 |
+| Pageboy | 2,000-row table with a filter box | 1,265 | 2,364 | 237 | 3,866 |
+| Playwright MCP | Form | 32 + 3 | 558 | 3 | 595 |
+| Playwright MCP | 150 links with a filter box | 37 + 9 | 17 | 6 | 68 |
+| Playwright MCP | 2,000-row table with a filter box | 451 + 194 | 48 | 78 | 765 |
+| Chrome DevTools MCP | Form | 161 + 3 | 489 | 5 | 657 |
+| Chrome DevTools MCP | 150 links with a filter box | 158 + 16 | 227 | 6 | 410 |
+| Chrome DevTools MCP | 2,000-row table with a filter box | 194 + 437 | 282 | 83 | 998 |
+
+Claude in Chrome was timed once per step, by the page itself. Opening the page, the first read and acting took 34,
+62 to 67 and 10 + 84 ms on the form, 69, 123 and 9 on the links page (the second read took 64 ms), and 122, 155 and
+13 on the table.
+
+How to read this:
+
+- **Pageboy uses the fewest tokens but is not the fastest per call.** Its `act` takes about 300 ms even for one typed
+  word, and 2.4 s on the table. Opening the table takes 1.3 s. Its whole flow takes about 0.6 s on each small page:
+  close to the scripted tools on the form (0.6 s and 0.7 s) and slower on the links page (0.1 s and 0.4 s). On the
+  table it takes 3.9 s, against 0.8 s and 1.0 s.
+- **Pageboy's times are a lower bound.** They were measured with a stand-in reader that answers at once. A real
+  reader model adds its own time to every figure.
+- **No model's thinking time is in any figure**, and no model chose the calls.
+- **Claude in Chrome's times are not comparable with the table.** They are one sample each, measured inside the page
+  and without the trip back to the agent. So this table does not say which tool is fastest from start to finish.
 
 The full write-up and the benchmark scripts are kept outside this repository.
 
