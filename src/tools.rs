@@ -38,7 +38,7 @@ pub struct Open {
     goal: String,
     /// Left out: a new tab if any is shared, else the current one. `false` keeps the tab that would be used.
     new_tab: Option<bool>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
 }
 
@@ -47,7 +47,7 @@ pub struct Open {
 pub struct MenuArgs {
     goal: Option<String>,
     look_for: Option<String>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
 }
 
@@ -84,7 +84,7 @@ enum Action {
 pub struct Act {
     steps: Vec<Step>,
     goal: Option<String>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
 }
 
@@ -94,7 +94,7 @@ pub struct Read {
     question: Option<String>,
     #[serde(default)]
     from: usize,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
     /// A JSON Pointer to one node of a page whose text is JSON; empty is the whole document.
     #[serde(default)]
@@ -114,7 +114,7 @@ pub struct Look {
     full_page: bool,
     #[serde(default)]
     locator: Option<Locator>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
 }
 
@@ -126,19 +126,19 @@ pub struct Motion {
     question: Option<String>,
     #[serde(default)]
     frames: bool,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tabs {
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     switch_to: Option<u32>,
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     close: Option<u32>,
     /// The same as `switch_to`.
-    #[serde(default, deserialize_with = "number")]
+    #[serde(default, deserialize_with = "tab_id")]
     tab: Option<u32>,
 }
 
@@ -148,16 +148,19 @@ pub struct Js {
     code: String,
     #[serde(default, deserialize_with = "number")]
     max_chars: Option<u32>,
+    #[serde(default, deserialize_with = "tab_id")]
+    tab: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Download {
     url: String,
+    #[serde(default, deserialize_with = "tab_id")]
+    tab: Option<u32>,
 }
 
 /// Models often send numbers as text.
-/// Reads `max_chars`, which a model may send as text.
 fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     let Some(text) = Option::<Value>::deserialize(d)? else {
         return Ok(None);
@@ -175,6 +178,32 @@ fn amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Erro
 }
 
 fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    whole(Counted::MenuNumber, d)
+}
+
+/// Reads a tab id, which a model may also send as text.
+fn tab_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    whole(Counted::Tab, d)
+}
+
+/// What a number read from an argument counts, which tells an answer that
+/// is not a number what it should have been.
+#[derive(Clone, Copy)]
+enum Counted {
+    MenuNumber,
+    Tab,
+}
+
+impl Counted {
+    fn not_one(self, text: &str) -> String {
+        match self {
+            Self::MenuNumber => format!("\"{text}\" is not a number from the menu"),
+            Self::Tab => format!("\"{text}\" is not a tab id: give a number from tabs"),
+        }
+    }
+}
+
+fn whole<'de, D: serde::Deserializer<'de>>(kind: Counted, d: D) -> Result<Option<u32>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Loose {
@@ -184,11 +213,9 @@ fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Erro
     match Option::<Loose>::deserialize(d)? {
         None => Ok(None),
         Some(Loose::Number(n)) => Ok(Some(n)),
-        Some(Loose::Text(t)) => t
-            .trim()
-            .parse()
-            .map(Some)
-            .map_err(|_| serde::de::Error::custom(format!("\"{t}\" is not a number from the menu"))),
+        Some(Loose::Text(t)) => {
+            t.trim().parse().map(Some).map_err(|_| serde::de::Error::custom(kind.not_one(t.trim())))
+        }
     }
 }
 
@@ -609,7 +636,7 @@ impl Tools {
     /// Runs what the agent asked for in the page, and returns its value as text.
     async fn js(&mut self, args: Js) -> Output {
         const MOST: usize = 20_000;
-        let tab = self.usable_tab(None).await?;
+        let tab = self.usable_tab(args.tab).await?;
         let most = args.max_chars.map_or(4_000, |n| (n as usize).min(MOST));
         let script = include_str!("js/evaluate.js")
             .replace("CARTE_MAX", &most.to_string())
@@ -627,7 +654,7 @@ impl Tools {
     /// behind.
     async fn download(&mut self, args: Download) -> Output {
         const PART: usize = 1 << 20;
-        let page = self.tab_with(None).await?;
+        let page = self.tab_with(args.tab).await?;
         self.config.sites.check(&page.url)?;
         // A relative address is one of the page's own, where its session
         // cookies are sent without being asked.
@@ -1401,7 +1428,7 @@ fn descriptions() -> Value {
     let changed = "Only if it changed.";
     let locator = json!({
         "type": "object",
-        "description": "Instead of pick: {\"role\", \"name\"} (either or both) or {\"text\"}. Exact name first, else one unique part of a name, field or row. Found on the page as it is now.",
+        "description": "Instead of pick: {\"role\", \"name\"} (either or both) or {\"text\"}. Found on the page as it is now.",
     });
     let step = json!({
         "type": "object",
@@ -1436,7 +1463,7 @@ fn descriptions() -> Value {
         },
         {
             "name": "menu",
-            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for and the page is read again.",
+            "description": "A menu of the page as it is now. If an earlier menu left something out, say what in look_for.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1470,7 +1497,7 @@ fn descriptions() -> Value {
                     "from": { "type": "integer", "description": "Without a question: the character to start at." },
                     "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                     "path": { "type": "string", "description": "On a JSON page: one node by JSON Pointer, as /files/0/name. Empty: the whole document." },
-                    "max_chars": { "type": "integer", "description": "Most to return at once, 1,000 to 50,000 (12,000 by default). Larger saves rounds but costs tokens." },
+                    "max_chars": { "type": "integer", "description": "Most to return at once, 1,000 to 50,000 (12,000 by default)." },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -1518,12 +1545,13 @@ fn descriptions() -> Value {
         },
         {
             "name": "js",
-            "description": "Run JavaScript in the page and return its value as text. Runs as the page, so it acts as the user.",
+            "description": "Run JavaScript in the page, as the user, and return its value as text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "code": { "type": "string", "description": "An expression. Promises are awaited. Text comes back at most 4,000 characters by default." },
+                    "code": { "type": "string", "description": "An expression. Promises are awaited." },
                     "max_chars": { "type": "integer", "description": "The most to return, up to 20000." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
                 "required": ["code"],
             },
@@ -1535,6 +1563,7 @@ fn descriptions() -> Value {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Absolute, or relative to the page." },
+                    "tab": { "type": "integer", "description": "A tab id from tabs, which is then the current tab." },
                 },
                 "required": ["url"],
             },
@@ -1545,7 +1574,7 @@ fn descriptions() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fetched, Reply, chosen, most, piece, reused, rules_reason, sent_on, shortened};
+    use super::{Fetched, Reply, Step, Tabs, chosen, most, piece, reused, rules_reason, sent_on, shortened};
     use reqwest::Url;
     use serde_json::Value;
     use serde_json::json;
@@ -1711,6 +1740,22 @@ mod tests {
         let cjk = shortened(&"中".repeat(5000));
         assert!(cjk.starts_with(&"中".repeat(2000)), "{cjk}");
         assert!(cjk.ends_with("(Shortened: the answer was 5000 characters.)"));
+    }
+
+    #[test]
+    fn a_tab_id_or_menu_number_that_is_not_a_number_says_which_it_should_be() {
+        let not_a_tab = |args: Value| serde_json::from_value::<Tabs>(args).err().unwrap().to_string();
+        assert_eq!(not_a_tab(json!({ "tab": "seven" })), "\"seven\" is not a tab id: give a number from tabs");
+        assert_eq!(not_a_tab(json!({ "switch_to": "seven" })), "\"seven\" is not a tab id: give a number from tabs");
+        assert_eq!(not_a_tab(json!({ "close": "seven" })), "\"seven\" is not a tab id: give a number from tabs");
+        // A number as text is a tab id, with space around it or not.
+        let tabs: Tabs = serde_json::from_value(json!({ "tab": " 7 " })).unwrap();
+        assert_eq!(tabs.tab, Some(7));
+        // A menu number that is not a number still speaks of the menu.
+        let not_a_number = serde_json::from_value::<Step>(json!({ "pick": "seven" })).err().unwrap().to_string();
+        assert_eq!(not_a_number, "\"seven\" is not a number from the menu");
+        let step: Step = serde_json::from_value(json!({ "pick": " 7 " })).unwrap();
+        assert_eq!(step.pick, Some(7));
     }
 
     #[test]

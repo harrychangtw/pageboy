@@ -685,7 +685,8 @@ fn motion() {
 fn scripts_and_downloads() {
     let world = World::new("[download]\ndir = \"HOME/out\"\nmax_mb = 1\n[sites]\nblock = [\"localhost\"]\n");
     let mut agent = world.agent();
-    agent.call("open", json!({ "url": world.url("shop.html"), "goal": "x" }));
+    let shop = agent.call("open", json!({ "url": world.url("shop.html"), "goal": "x" }));
+    let a = tab_of(&shop);
 
     // JavaScript: values of each kind, a promise, an error and the cap on length.
     assert_eq!(agent.call("js", json!({ "code": "1 + 1" })), "2");
@@ -733,7 +734,8 @@ fn scripts_and_downloads() {
     assert!(!out.exists());
 
     // Signed in, the page's cookie goes with the fetch.
-    agent.call("open", json!({ "url": world.url("login.html"), "goal": "x" }));
+    let form = agent.call("open", json!({ "url": world.url("login.html"), "goal": "x" }));
+    let b = tab_of(&form);
     assert_has!(agent.fails("download", json!({ "url": "/files/none.zip" })), "answered 404");
     assert_has!(
         agent.fails("download", json!({ "url": "/files/big.bin" })),
@@ -750,7 +752,17 @@ fn scripts_and_downloads() {
     // read. Either way nothing is saved.
     let away = agent.fails("download", json!({ "url": "/files/away" }));
     assert!(away.contains("could not fetch") || away.contains("sent the fetch on to http://localhost"), "{away}");
-    let saved = agent.call("download", json!({ "url": "/files/report.txt" }));
+    // js and download take a tab, as the other tools do, and a tab that is not shared is refused.
+    assert_eq!(agent.call("js", json!({ "code": "document.title" })), "Mug Shop");
+    assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": a })), "Mug Shop");
+    assert_eq!(agent.call("js", json!({ "code": "document.title", "tab": b })), "Delivery");
+    assert_has!(agent.fails("js", json!({ "code": "1", "tab": a + 1000 })), "isn't shared with you");
+    assert_has!(agent.fails("js", json!({ "code": "1", "tab": "seven" })), "\"seven\" is not a tab id");
+    assert_has!(
+        agent.fails("download", json!({ "url": "/files/report.txt", "tab": a + 1000 })),
+        "isn't shared with you"
+    );
+    let saved = agent.call("download", json!({ "url": "/files/report.txt", "tab": a }));
     let saved = saved.strip_prefix("Saved ").unwrap().split(" (").next().unwrap().to_owned();
     assert!(saved.ends_with("/out/Report.txt"), "{saved}");
     assert_eq!(fs::read(&saved).unwrap(), REPORT);
