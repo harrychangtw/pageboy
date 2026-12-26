@@ -199,15 +199,17 @@ fn split(lines: Vec<String>, settings: &config::Menu) -> Vec<String> {
 }
 
 /// The readers' note on what the page lacks, then that some parts of a long page
-/// could not be read, within the limit on such notes.
+/// could not be read, within the limit on such notes. The unread part comes
+/// last and is always whole; when both do not fit, the readers' note is cut
+/// shorter, at a sentence's or a word's end.
 fn unread(missing: &str, failure: &str) -> String {
-    let reason = crate::tools::rules_reason(failure);
-    let note = if missing.trim().is_empty() {
-        format!("Part of this long page went unread ({reason}).")
-    } else {
-        format!("{missing} Part of this long page went unread ({reason}).")
-    };
-    cut_at_end(note.trim_end(), MISSING)
+    let unread = format!("Part of this long page went unread ({}).", crate::tools::rules_reason(failure));
+    let missing = missing.trim_end();
+    if missing.is_empty() {
+        return unread;
+    }
+    let room = MISSING.saturating_sub(unread.chars().count() + 1);
+    format!("{} {unread}", cut_at_end(missing, room))
 }
 
 #[derive(Deserialize)]
@@ -263,7 +265,7 @@ pub(crate) fn check(answer: &str, page: &Page) -> Result<Choice> {
             Pick::Bare(id) => Some((id.get()?, String::new())),
         })
         .filter(|(id, _)| *id < page.items.len() && seen.insert(*id))
-        .map(|(id, note)| (id, cut(&crate::snapshot::clean(&note), 80)))
+        .map(|(id, note)| (id, cut_at_end(&crate::snapshot::clean(&note), 80)))
         .collect();
     Ok(Choice {
         summary: cut_at_end(&crate::snapshot::clean(&parsed.summary.unwrap_or_default()), SUMMARY),
@@ -597,11 +599,41 @@ mod tests {
     fn an_unread_part_is_said_in_short() {
         let short = unread("", "the reader failed: it timed out");
         assert_eq!(short, "Part of this long page went unread (the reader failed: it timed out).");
-        // The reader's own note comes first and keeps its 200 characters; the reason follows.
-        let long = unread(&"m".repeat(200), &format!("the reader failed: {}\nmore", "x".repeat(300)));
-        assert_eq!(long.chars().count(), 201);
-        assert!(long.ends_with('…'));
-        assert!(long.starts_with("mmmm"));
+        // A reader's note of 200 characters is cut shorter, at a word's end: the
+        // unread line is still whole, and the two stay within the limit.
+        let note = format!("{} x", "m".repeat(198));
+        assert_eq!(note.chars().count(), MISSING);
+        let long = unread(&note, &format!("the reader failed: {}\nmore", "x".repeat(300)));
+        // A long reason is cut at 120 characters and still leaves the reader a few.
+        let reason = crate::tools::rules_reason(&format!("the reader failed: {}", "x".repeat(200)));
+        let line = format!(" Part of this long page went unread ({reason}).");
+        assert_eq!(reason.chars().count(), 121);
+        assert!(long.ends_with(&line), "{}", long);
+        assert!(long.chars().count() <= MISSING + 1, "{}", long.chars().count());
+        assert!(long.starts_with("mmmm"), "{}", long);
+        // With a sentence end late in what is left, the note ends at that sentence.
+        let late = unread(&sentence(300, 120), "the reader failed: it timed out");
+        let whole = " Part of this long page went unread (the reader failed: it timed out).";
+        assert!(late.ends_with(&whole), "{}", late);
+        assert!(late.contains(&format!("lorem.…{whole}")), "{}", late);
+        // A note with no room to end well is cut at its limit, never in bytes.
+        let cjk = unread(&"中".repeat(300), "the reader failed: it timed out");
+        assert!(cjk.ends_with(" Part of this long page went unread (the reader failed: it timed out)."));
+        assert!(cjk.starts_with("中中"));
+    }
+
+    #[test]
+    fn a_pick_note_ends_at_a_word() {
+        let page = page(vec![item("link", "a"), item("link", "b")]);
+        let note = sentence(300, 20);
+        let json = serde_json::json!({ "picks": [{ "id": 0, "note": note }, { "id": 1, "note": "中".repeat(300) }] });
+        let choice = check(&json.to_string(), &page).expect("parsed");
+        assert!(choice.picks[0].1.ends_with("lorem…"), "{}", choice.picks[0].1);
+        assert!(choice.picks[0].1.chars().count() <= 81);
+        assert_eq!(choice.picks[1].1.chars().count(), 81);
+        let json = serde_json::json!({ "picks": [{ "id": 0, "note": sentence(300, 60) }] });
+        let choice = check(&json.to_string(), &page).expect("parsed");
+        assert!(choice.picks[0].1.ends_with("lorem.…"), "{}", choice.picks[0].1);
     }
 
     #[test]
